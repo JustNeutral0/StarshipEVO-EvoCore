@@ -115,6 +115,22 @@ namespace EvoCore
             j.System.SetStateFromShipyard(state);
         }
 
+        // A playing clip has this joint (it was moved by one this frame or the last). Angle and direction wires leave
+        // such a joint alone (JointAim), or the two would fight; they take it again once the clip lets go.
+        static readonly Dictionary<ChildrenEntitySystem, int> heldAt = new Dictionary<ChildrenEntitySystem, int>();
+        internal static bool Holding(ChildrenEntitySystem joint) => heldAt.TryGetValue(joint, out var frame) && Time.frameCount - frame <= 1;
+
+        // The names a circuit part's list offers (the editor): a computer's clips, its poses, or both.
+        internal static string[] Names(LuaComputer c, bool clips, bool poses)
+        {
+            if (c == null) return new string[0];
+            var lib = Of(c);
+            var names = new List<string>();
+            if (clips) names.AddRange(lib.Clips.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+            if (poses) names.AddRange(lib.Poses.Keys.Where(p => !names.Contains(p, StringComparer.OrdinalIgnoreCase)).OrderBy(n => n, StringComparer.OrdinalIgnoreCase));
+            return names.ToArray();
+        }
+
         // ---- Playing ----
 
         static readonly Dictionary<LuaComputer, Library> libraries = new Dictionary<LuaComputer, Library>();
@@ -185,7 +201,12 @@ namespace EvoCore
                     Blend(p);
                     if (ended && !p.Stopping) lib.Active.Remove(p); // a one-shot leaves the joints where it ended
                 }
-                foreach (var kv in values) Move(byId[kv.Key], kv.Value);
+                if (heldAt.Count > 512) heldAt.Clear();
+                foreach (var kv in values)
+                {
+                    heldAt[byId[kv.Key].System] = Time.frameCount;
+                    Move(byId[kv.Key], kv.Value);
+                }
 
                 void Blend(Playing p)
                 {

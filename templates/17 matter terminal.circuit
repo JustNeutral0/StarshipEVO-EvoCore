@@ -1,0 +1,8 @@
+# Digital matter storage, the first piece: a network you can see into. Link Storage Units into this computer and
+# link the computer to a display. The terminal lists everything those stores hold; nothing is moved.
+rate 0.5
+node 1 matter at=0,0
+node 2 matter terminal at=0,0
+node 3 output index=1 at=0,128
+wire 1.bundle 2.bundle
+wire 2.video 3.link1

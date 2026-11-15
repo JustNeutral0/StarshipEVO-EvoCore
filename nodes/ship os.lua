@@ -7,6 +7,7 @@ function on_touch(x, y, screen, down, button) nodeui.touch(x, y, screen, down, b
 return {
   help = "the ship OS on the monitors: desktop, apps and the crew assistant. Wire raise to put your own warning on it",
   category = "Ship OS",
+  cells = 120,   -- the area test: a whole operating system is a big part (needs a Logic Board Mk2)
   declares = { displays = "screen" },
   ins = { "raise" },
   outs = { "alert", "talking" },

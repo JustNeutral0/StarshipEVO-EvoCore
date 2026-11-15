@@ -12,6 +12,9 @@ namespace EvoCore
     // cell bases, furnaces... Each says so in its own CanLinkToCommand; these also say yes to a Lua Computer (and what's
     // built on it), so such a block links straight in. (Patched per block: patching CommandCommon.CanLinkToCommand,
     // where the game keeps its own exceptions, compiles it at startup and takes the game down with it.)
+    // Not a ship computer (ComputerBaseVehicle), though it says no to every link out as well: patching its
+    // CanLinkToCommand took the game down at startup (2026-11-15, EvoCore 0.48.0, a crash in UnityPlayer right
+    // after the id tables). The refit links one into a Lua Computer without asking it (LogicRefit.Link).
     [HarmonyPatch]
     static class SourceLinks
     {

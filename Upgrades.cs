@@ -73,7 +73,7 @@ namespace EvoCore
                 if (chips == 0) return Drop(port, key, throttle, "needs an Overcharge Chip on the computer's board (Hardware tab)");
                 lastUse[key] = Time.unscaledTime;
                 var inUse = lastUse.Count(p => Time.unscaledTime - p.Value < 1f);
-                if (inUse > chips) return Drop(port, key, throttle, $"{inUse} overcharge nodes, {chips} Overcharge Chip(s): one chip runs one node");
+                if (inUse > chips) return Drop(port, key, throttle, $"{inUse} overcharge parts, {chips} Overcharge Chip(s): one chip runs one part");
                 var target = Resolve(computer, true, port, out _);
                 if (target == null) return Refuse($"nothing in output port {key} (Links tab)");
                 if (!(target is SystemThruster)) return Refuse($"port {key} holds a {target.GetType().Name}, not a thruster");

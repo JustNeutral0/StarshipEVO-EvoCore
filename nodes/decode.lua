@@ -1,6 +1,7 @@
 -- decode.lua: a stock node (EvoCore; delete it to get the stock one back).
 return {
-  help = "unpacks a number from encode back into eight on/off signals",
+  title = "decode switches",
+  help = "the other end of encode switches: turns its one number back into eight on/off signals",
   category = "Encode",
   ins = { "in" },
   outs = { "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8" },

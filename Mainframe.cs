@@ -47,8 +47,8 @@ namespace EvoCore
         }
     }
 
-    // Adds capacity to the ship's mainframe. Passive: nothing to link, nothing to use.
-    public class ServerRack : Command
+    // Adds capacity to the ship's mainframe, and holds boards that run programs of their own (Rack.cs).
+    public partial class ServerRack : Command
     {
         protected override bool CanPropagate => false;
         public override string OverTextIndirect => "Server Rack";

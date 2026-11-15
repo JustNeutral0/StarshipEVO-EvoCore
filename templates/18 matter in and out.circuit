@@ -1,0 +1,12 @@
+# Digital matter storage that moves things. Link, in this order: a Storage Unit (the store), a box to take from
+# (the intake), and a box or machine to deliver to (the outlet). Link the computer to a display.
+# The intake draws what its box holds into the store. On the terminal, touch a row and then 1, 10 or 100.
+rate 0.2
+node 1 matter at=0,0
+node 2 intake link=2 at=0,128
+node 3 matter terminal at=0,0
+node 4 outlet link=3 at=0,0
+node 5 output index=1 at=0,128
+wire 1.bundle 3.bundle
+wire 3.out 4.bundle
+wire 3.video 5.link1

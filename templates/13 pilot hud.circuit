@@ -1,0 +1,6 @@
+# A HUD on the pilot's own screen. Link this computer to the Spaceship Computer: that one link is the helm in and
+# the picture out. The space hud draws on it, and you see it over your view while you fly from that seat.
+rate 0.05
+node 1 space hud at=0,0
+node 2 output index=1 at=384,0
+wire 1.video 2.link1

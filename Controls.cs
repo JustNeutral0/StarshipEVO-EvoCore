@@ -17,8 +17,8 @@ namespace EvoCore
     //   function on_button(stick, button, down)
     // Key names: letters, digits ("5" is the top row, "keypad5" the number pad), "space", "enter", "esc", "tab",
     // "backspace", "up", "down", "left", "right", "f1".."f15", "shift", "ctrl", "alt" (either side), "leftshift"...,
-    // "mouse0".."mouse6", or any Unity KeyCode name. While a menu is open (the game's, the Computer screen, the link
-    // picker) every key reads as up and no events fire, so typing doesn't fly the ship. The game reads joystick axes
+    // "mouse0".."mouse6", or any Unity KeyCode name. While a menu is open (the game's or the Computer screen)
+    // every key reads as up and no events fire, so typing doesn't fly the ship. The game reads joystick axes
     // as "Joystick n Axis a" from its own input settings (4 sticks, 28 axes); buttons go through Unity's key codes,
     // which stop at 20 buttons per stick.
     public static partial class Lua
@@ -32,7 +32,7 @@ namespace EvoCore
         static readonly List<(KeyCode key, bool down)> changes = new List<(KeyCode, bool)>();
         static int lastControlsFrame = -1;
 
-        static bool InputBlocked => PlayerState.InMenu || Graphs.Canvas.IsOpen || LinkPicker.IsOpen;
+        static bool InputBlocked => PlayerState.InMenu || Graphs.Canvas.IsOpen;
 
         // Once a frame, before scripts run: which keys and buttons went down or up.
         static void ScanControls()

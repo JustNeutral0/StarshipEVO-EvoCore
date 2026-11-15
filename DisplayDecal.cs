@@ -16,6 +16,34 @@ namespace EvoCore
     {
         public override bool AllowMultipleInputs => true;
         protected override bool CanPropagate => false;
+
+        // Which way up its picture is, in quarter turns from where Cockpit Displays stands it by itself. Set with the
+        // link tool (LinkSockets.cs: the rotate key while aiming at it) and kept in the block.
+        public int Turn { get; private set; }
+        bool turned;   // once turned it always writes its data, even 0: with nothing written the game keeps the last
+
+        public void SetTurn(int quarters)
+        {
+            Turn = (quarters % 4 + 4) % 4;
+            turned = true;
+            OnEdited();
+        }
+
+        public override byte[] GetCustomData(bool isBlueprintExport) => turned ? System.Text.Encoding.UTF8.GetBytes("evodecal1\n" + Turn) : null;
+
+        public override void OnSaveLoaded(byte[] customData, bool onInit)
+        {
+            base.OnSaveLoaded(customData, onInit);
+            if (customData == null || customData.Length == 0) return;
+            try
+            {
+                var lines = System.Text.Encoding.UTF8.GetString(customData).Split('\n');
+                if (lines.Length < 2 || lines[0] != "evodecal1" || !int.TryParse(lines[1], out var quarters)) return;
+                Turn = (quarters % 4 + 4) % 4;
+                turned = true;
+            }
+            catch (Exception e) { Core.Log.Warning("Display Decal data: " + e.Message); }
+        }
     }
 
     public static class DisplayDecals

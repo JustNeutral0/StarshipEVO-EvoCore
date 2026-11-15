@@ -1,29 +1,34 @@
 -- bundle.lua: a stock node (EvoCore; delete it to get the stock one back).
--- Many named values down one link to another computer, whose unbundle node gets them back by name. Name the values
--- in `fields` and the node grows an input for each. Link the two computers, then pick the channel in the window
--- that comes up (or in the Links tab).
+-- Puts values on a bundle: tick the controls to set and each becomes a pin; `fields` adds names of your own. Wire
+-- a bundle in as well (the helm's) and everything else on it passes through untouched. The bundle that comes out
+-- carries on to the next part: the ctrl connector, or a link to another computer.
 return {
-  help = "sends named values to another linked computer; its unbundle node gets them back by name",
-  category = "Bus",
-  ins = { "$fields" },
-  outs = { "linked" },
-  settings = { channel = "bus", fields = "a, b, c" },
-  kinds = { linked = "onoff" },
-  declares = { channels = "channel" },
+  help = "puts values on a bundle: tick the controls to set, or name values of your own, and wire into them. Wire a bundle in too and the rest of it passes through",
+  category = "Ship",
+  ins = { "bundle", "$values", "$fields" },
+  outs = { "out" },
+  settings = { values = "forward", fields = "none" },
+  optional = { "bundle" },
+  kinds = { bundle = "bundle", out = "bundle", boost = "onoff", cruise = "onoff" },
+  labels = { bundle = "bundle", out = "bundle" },
+  pick = { values = { "forward", "right", "up", "pitch", "yaw", "roll", "boost", "cruise" } },
   docs = {
-    channel = "the channel's name; both computers use the same one",
-    fields = "the values to send, by name (commas between); each becomes an input",
-    linked = "1 while the channel reaches the other computer",
+    bundle = "a bundle to start from (the helm's): what you don't set passes through",
+    out = "the bundle with your values on it",
+    fields = "names of your own to put on (commas between), or none: each becomes a pin, and an unbundle part takes them off by the same names",
+    values = "which controls this sets: tick them in the list (right-click the part to open it). Each becomes a pin",
+    forward = "forward and back, -1 to 1", right = "strafe right and left, -1 to 1", up = "up and down, -1 to 1",
+    pitch = "nose up and down, -1 to 1", yaw = "turn right and left, -1 to 1", roll = "roll, -1 to 1",
+    boost = "on: the drive boosts; off: back to standard", cruise = "on: the drive goes to light cruise; off: it drops out",
   },
   run = function(i, s, state)
-    -- sent when something changes, and every second anyway (the other computer may have just started)
-    local changed = state.last == nil
-    if not changed then for k, v in pairs(i) do if state.last[k] ~= v then changed = true; break end end end
-    local now = time()
-    if changed or now - (state.at or 0) >= 1 then
-      state.linked = ports.send(s.channel, i)
-      state.last, state.at = i, now
+    local b = {}
+    if type(i.bundle) == "table" then for k, v in pairs(i.bundle) do b[k] = v end end
+    for k, v in pairs(i) do
+      if k ~= "bundle" then
+        if k == "boost" or k == "cruise" then b[k] = v > 0.5 else b[k] = v end
+      end
     end
-    return { linked = state.linked }
+    return { out = b }
   end,
 }

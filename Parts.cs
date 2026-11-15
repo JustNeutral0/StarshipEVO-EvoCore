@@ -59,7 +59,7 @@ namespace EvoCore
                 About = "A faster clock: the computer's program ticks half again as often.",
                 Research = PartsSurvival.Boards, Cost = new[] { Need(Prop.crystal_quartz_item, 1f), Need(Salvage.Kind.Electronics, uncommon, 1f) } },
             new Def { Id = OverchargeId, Kind = "chip", Name = "Overcharge Chip", Tier = 2, Pins = 16,
-                About = "Lets one Overcharge node push the thrusters in an output port past full power (up to 120%, +20% per extra chip). A large chip: needs a Mk2 board.",
+                About = "Lets one Overcharge part push the thrusters in an output port past full power (up to 120%, +20% per extra chip). A large chip: needs a Mk2 board.",
                 Research = PartsSurvival.AdvancedBoards, Cost = new[] { Need(Prop.component_electric, 2f), Need(Salvage.Kind.Automotive, rare, 2f), Need(Salvage.Kind.Electronics, uncommon, 1f) } },
         };
 
@@ -70,6 +70,55 @@ namespace EvoCore
         public static readonly PartsSurvival.Cost[] RepairCost = { Need(Salvage.Kind.Electronics, common, 1f) };
 
         public static Def Find(int id) => All.FirstOrDefault(d => d.Id == id);
+
+        // ---- Board memory (the "Computer boards" note): how big a program a computer's board holds ----
+        // In words (Memory.cs), by board definition id. Starting guesses, to tune in play: DevBridge can set them live.
+        // For scale: the drawing library is about 3,700 words, the ship OS with it about 16,000, a plain node about 10.
+        public static int NoBoardMemory = 6000, MainframeMemory = 40000;
+        public static readonly Dictionary<int, int> BoardMemories = new Dictionary<int, int> { { 1, 8000 }, { 2, 12000 }, { 3, 20000 } };
+
+        // The memory a computer's program has: its board's (none: a small built-in one; a Mainframe: its own large
+        // one). A program lives on one board: Server Racks lend the mainframe processing, not room, and a Daughter
+        // Board only adds sockets (the "Computer hardware" note).
+        public static int BoardMemory(LuaComputer c, out string name)
+        {
+            name = "built-in board";
+            if (c == null) return NoBoardMemory;
+            if (c is Mainframe) { name = "mainframe"; return MainframeMemory; }
+            if (Of(c).Board is Part board)
+            {
+                name = board.Name;
+                if (BoardMemories.TryGetValue(board.Def.Id, out var known)) return known;
+            }
+            return NoBoardMemory;
+        }
+
+        // ---- Board room (test, 2026-11-12: the area build, to compare with memory) ----
+        // A board as a grid of cells (a column is a node wide, a row 40 canvas units; a small node takes three cells),
+        // by board definition id. Sized so each board holds about what its memory does. Starting guesses.
+        public static (int cols, int rows) NoBoardRoom = (4, 15), MainframeRoom = (13, 45);
+        public static readonly Dictionary<int, (int cols, int rows)> BoardRooms = new Dictionary<int, (int, int)> { { 1, (5, 18) }, { 2, (6, 22) }, { 3, (8, 30) } };
+
+        // The same boards as a micro logic frame (2026-11-13): true squares, a plain gate to a square, so a board
+        // holds about what a logic frame of that many blocks does. Starting guesses.
+        // Made a little larger on 2026-11-13 (the user: "make the default board a slight bit larger as well as the
+        // others"), so the smallest takes a helm cable with a square of its edge to spare.
+        public static (int cols, int rows) NoBoardSquares = (7, 5), MainframeSquares = (20, 13);
+        public static readonly Dictionary<int, (int cols, int rows)> BoardSquares = new Dictionary<int, (int, int)> { { 1, (9, 6) }, { 2, (11, 7) }, { 3, (13, 9) } };
+
+        public static (int cols, int rows) BoardRoom(LuaComputer c, out string name, bool squares = false)
+        {
+            name = "built-in board";
+            var none = squares ? NoBoardSquares : NoBoardRoom;
+            if (c == null) return none;
+            if (c is Mainframe) { name = "mainframe"; return squares ? MainframeSquares : MainframeRoom; }
+            if (Of(c).Board is Part board)
+            {
+                name = board.Name;
+                if ((squares ? BoardSquares : BoardRooms).TryGetValue(board.Def.Id, out var known)) return known;
+            }
+            return none;
+        }
 
         // ---- Items ----
 

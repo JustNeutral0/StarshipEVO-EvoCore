@@ -1,0 +1,14 @@
+# A throttle that stays where you leave it. Link this computer and the Spaceship Computer first (the helm).
+# One bundle runs along the board: unbundle takes the pilot's forward off it to move the throttle, bundle puts
+# the throttle back on it as forward, and it ends at the ctrl connector. The rest stays the pilot's.
+rate 0.05
+node 1 helm at=0,0
+node 2 unbundle values=forward at=0,0
+node 3 throttle at=128,0
+node 4 bundle values=forward at=256,0
+node 5 flight at=0,0
+wire 1.bundle 2.bundle
+wire 2.forward 3.push
+wire 2.out 4.bundle
+wire 3.out 4.forward
+wire 4.out 5.bundle

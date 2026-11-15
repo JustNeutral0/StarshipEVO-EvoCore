@@ -1,0 +1,10 @@
+# A machine on a screen of its own. Link a machine into this computer (a furnace, an assembler, a store...) and
+# link the computer to a display. The controller shows what the machine reports and has a POWER button to touch.
+rate 0.1
+node 1 device link=1 at=0,0
+node 2 controller at=0,0
+node 3 device out at=0,0
+node 4 output index=1 at=0,128
+wire 1.bundle 2.bundle
+wire 2.out 3.bundle
+wire 2.video 4.link1

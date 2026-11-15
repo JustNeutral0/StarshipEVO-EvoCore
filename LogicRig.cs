@@ -47,6 +47,33 @@ namespace EvoCore
             return "wired: switch -> gate -> timer -> light";
         }
 
+        // A second switch that the timer sets and the gate reads (a latch, as on CX-036 Hyperion): the refit's case
+        // of a block the logic both reads and drives. Latch(0) places it, Latch(1) links it, Latch(2) flips the
+        // first switch, Latch(3) the second; any step reports.
+        public static string Latch(int step)
+        {
+            var rig = Ship();
+            if (rig == null) return "no rig";
+            if (step == 0)
+            {
+                void Put(BrickInstanceData b) => Dependency.PlayerManager.NetworkedBuilder.LocalVoxelAction(new VoxelActionData { type = VoxelActionType.build, brickData = b, entityID = rig.ID });
+                Put(Hull(-3));
+                Put(Part(TabLogic.SWITCH_BUTTON, -96));
+                return "asked for a second switch; Latch(1) in a few seconds";
+            }
+            var switches = CommandManager.commands.Datas.OfType<CommandSwitch>().Where(c => c.brickCoord.entity?.Parent == rig)
+                .OrderByDescending(c => c.brickCoord.brickData.gridPosition.x).ToList();
+            var gate = On<CommandLogic>(); var timer = On<CommandDelay>(); var light = On<CommandIndicator>(); var pc = On<LuaComputer>();
+            if (switches.Count < 2 || gate == null || timer == null) return "blocks not all there yet";
+            ICommand first = switches[0], second = switches[1];
+            void L(ICommand a, ICommand b) { if (a is ICommandLinkSource s && !s.targets.Contains(b) && CommandCommon.CanLinkToCommand(s, b)) CommandCommon.LinkToCommand(s, b, false, false); }
+            if (step == 1) { L(timer, second); L(second, gate); }
+            if (step == 2) first.Activate(false, Dependency.PlayerManager, first.State > 0.5f ? 0f : 1f);
+            if (step == 3) second.Activate(false, Dependency.PlayerManager, second.State > 0.5f ? 0f : 1f);
+            return $"first {first.State:0.##} second {second.State:0.##} gate {gate.State:0.##} timer {timer.State:0.##} light {light?.State:0.##} | " +
+                   $"second {Lua.KeyOf(second)} " + (pc == null ? "no computer" : $"into computer {pc.predecessors.Contains(second)}, computer into it {pc.targets.Contains(second)}");
+        }
+
         public static string Press()
         {
             var sw = On<CommandSwitch>();

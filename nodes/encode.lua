@@ -1,7 +1,8 @@
 -- encode.lua: a stock node (EvoCore; delete it to get the stock one back).
 -- Eight on/off signals packed into one number, so one wire, port or channel carries all of them. decode unpacks it.
 return {
-  help = "packs eight on/off signals into one number (0 to 255); decode gets them back",
+  title = "encode switches",
+  help = "saves pins: packs eight on/off signals into one number, so one wire or link carries all of them; decode switches gets them back",
   category = "Encode",
   ins = { "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8" },
   outs = { "out" },

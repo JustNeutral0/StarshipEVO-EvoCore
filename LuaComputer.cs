@@ -37,26 +37,30 @@ namespace EvoCore
         // Which linked block sits in which named port (Ports.cs), as saved text; null when none are set.
         public string PortMap;
 
+        // Asks for its data to be saved with the ship (and sent to the server, like a text screen's text). A board in
+        // a rack isn't a block of its own, so it asks its rack (Rack.cs).
+        protected virtual void Saved() => OnEdited();
+
         public void SetProgram(string kind, string text)
         {
             ProgramKind = kind == "graph" ? "graph" : "lua";
             Program = text ?? "";
             if (ProgramId == null) NewProgramId();
-            OnEdited(); // saved with the ship, and sent to the server like a text screen's text
+            Saved(); // saved with the ship, and sent to the server like a text screen's text
         }
 
         public void SetAnims(string text)
         {
             Anims = string.IsNullOrEmpty(text) ? null : text;
             if (ProgramId == null) NewProgramId();
-            OnEdited();
+            Saved();
         }
 
         public void SetPorts(string text)
         {
             PortMap = string.IsNullOrEmpty(text) ? null : text;
             if (ProgramId == null) NewProgramId();
-            OnEdited();
+            Saved();
         }
 
         // Apps installed on it (Apps.cs), in install order; null when it never had any.
@@ -66,7 +70,7 @@ namespace EvoCore
         {
             InstalledApps = apps;
             if (ProgramId == null) NewProgramId();
-            OnEdited();
+            Saved();
         }
 
         // Its board and the chips on it (Parts.cs), as saved text; null when it has no board.
@@ -76,7 +80,7 @@ namespace EvoCore
         {
             Hardware = string.IsNullOrEmpty(text) ? null : text;
             if (ProgramId == null) NewProgramId();
-            OnEdited();
+            Saved();
         }
 
         // Program and apps at once, when a board comes in or goes out (BoardSoftware.cs).
@@ -86,7 +90,7 @@ namespace EvoCore
             Program = program;
             InstalledApps = apps;
             if (ProgramId == null) NewProgramId();
-            OnEdited();
+            Saved();
         }
 
         public void NewProgramId() => ProgramId = Guid.NewGuid().ToString("N").Substring(0, 6);
@@ -201,6 +205,12 @@ namespace EvoCore
             if (!onLoad && !onInit) Lua.NoteLinked(this, predecessor);
         }
 
+        public override void OnTargetAdded(ICommand target, bool onLoad)
+        {
+            base.OnTargetAdded(target, onLoad);
+            if (!onLoad) Lua.NoteLinkedOut(this, target);
+        }
+
         public override string OverText => Mainframes.TerminalOf(this) is Mainframe m ? Mainframes.TerminalStatus(m) : Lua.ComputerStatus(this);
         public override string OverTextIndirect => "Lua Computer";
 
@@ -238,11 +248,12 @@ namespace EvoCore
 
         protected virtual string DefaultScript => "computer";
 
-        // Linked blocks, oldest link first. The game keeps a computer's links newest first; outgoing ones come back
-        // in that order after loading, incoming ones don't, so those follow the order kept in PortMap (Ports.cs).
+        // Linked blocks, oldest link first. The game's own order isn't dependable either way (incoming links come
+        // back in the order their senders load; outgoing ones change place as links are added), so both follow
+        // the order kept in PortMap (Ports.cs).
         // Named ports are the way not to depend on link order at all.
-        public List<ICommand> Inputs => Lua.Ordered(this, Linked(predecessors));
-        public List<ICommand> Outputs => Linked(targets);
+        public virtual List<ICommand> Inputs => Lua.Ordered(this, Linked(predecessors));
+        public virtual List<ICommand> Outputs => Lua.OrderedOut(this, Linked(targets));
 
         static List<ICommand> Linked(CommandLinkData links)
         {

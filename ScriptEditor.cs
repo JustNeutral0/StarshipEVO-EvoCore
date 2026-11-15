@@ -14,21 +14,8 @@ namespace EvoCore
     // and every screen or computer running it reloads within a second, as when it's saved from any other editor.
     // Saving checks the syntax first and shows the error with its line, but saves anyway.
     // Unsaved edits survive closing the window. A file changed on disk while there are none is reloaded.
-    // Using a Lua Computer opens the window here on its script (OpenInEditor), creating the file if it's missing.
     public static partial class Lua
     {
-        public static void OpenInEditor(string name)
-        {
-            try
-            {
-                // The Computer screen (GraphEditor.cs): its Graph tab for a computer running a graph, else its Script tab.
-                if (File.Exists(Path.Combine(ScriptsDir, name + ".circuit"))) { Graphs.OpenCanvas(name); return; }
-                Editor.OpenByName(name);
-                Graphs.OpenScriptTab();
-            }
-            catch (Exception e) { Core.Log.Error("Opening the script editor failed: " + e); }
-        }
-
         // The script editor inside the Computer screen's Script tab.
         // height: the code area's, from the Computer screen; the Mod Settings tab uses the default.
         internal static void DrawScriptEditor(float height = 330)
@@ -52,6 +39,29 @@ namespace EvoCore
             static readonly Regex validName = new Regex(@"^[\w\-. ]+$");
 
             static bool Dirty => file != null && text != saved;
+
+            static string measuredText;
+            static int measuredWords;
+
+            // The script's size (Memory.cs) against the memory of the board in the computer running it, measured
+            // again when the text changes. Typing can't be refused, so one that's too big is only marked.
+            static string MemoryLabel()
+            {
+                if (!ReferenceEquals(measuredText, text)) { measuredText = text; measuredWords = Memory(text); }
+                var owner = Core.BoardLimit ? RunnerOf(file) : null;
+                if (owner == null) return $"{measuredWords:N0} words";
+                if (Core.BoardArea)
+                {
+                    // The area test: a written program takes a cell for every so many words.
+                    var grid = Parts.BoardRoom(owner, out var gridBoard, Core.TileNodes);
+                    var per = Graphs.WordsPerCell * (Core.TileNodes ? 2 : 1);   // a true square is about two of the old strips
+                    int cells = (measuredWords + per - 1) / per, all = grid.cols * grid.rows;
+                    return cells > all ? $"<color=#ffb84d>room {cells:N0} / {all:N0} squares: too big for the {gridBoard}</color>" : $"room {cells:N0} / {all:N0} squares";
+                }
+                var room = Parts.BoardMemory(owner, out var board);
+                return measuredWords > room ? $"<color=#ffb84d>memory {measuredWords:N0} / {room:N0}: too big for the {board}</color>"
+                                            : $"memory {measuredWords:N0} / {room:N0}";
+            }
 
             internal static void Draw()
             {
@@ -77,19 +87,32 @@ namespace EvoCore
                 catch { }
             }
 
+            // In groups, as the Circuit tab's list is (2026-11-15): the scripts you made, each computer's own (named
+            // "computer" and a number, as a new Lua Computer names its script), and the ones the mod ships.
+            static string find = "";
+
             static void DrawList()
             {
-                GUILayout.BeginVertical(GUILayout.Width(190));
+                GUILayout.BeginVertical(GUILayout.Width(Graphs.Canvas.SideListW));
                 var made = NewRow("script");
                 if (made != null) Create(made);
-                listScroll = GUILayout.BeginScrollView(listScroll, GUILayout.Height(EditorHeight));
+                find = Graphs.Canvas.ListFindRow(find);
+                listScroll = GUILayout.BeginScrollView(listScroll, GUILayout.Height(EditorHeight + 200));
                 ComputerListEntry(file, false);
-                foreach (var path in Scripts())
+                var stock = StockNames("EvoCore.scripts.");
+                var all = Scripts().Where(p => find == "" || Path.GetFileNameWithoutExtension(p).IndexOf(find, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                string Kind(string p)
                 {
-                    var name = Path.GetFileNameWithoutExtension(path);
-                    var runs = running.Values.Count(r => SamePath(r.File, path));
-                    var label = (SamePath(path, file) ? "> " : "") + name + (runs > 0 ? $"  ({runs} running)" : "");
-                    if (GUILayout.Button(label, GUI.skin.label)) Open(path);
+                    var name = Path.GetFileNameWithoutExtension(p);
+                    return stock.Contains(name) ? "Examples" : System.Text.RegularExpressions.Regex.IsMatch(name, @"^computer( \d+| [0-9a-f]{6})?$") ? "Computers" : "Scripts";
+                }
+                foreach (var (title, tip) in new[] { ("Scripts", "in the scripts folder."), ("Computers", "a computer's own script."), ("Examples", "an example that comes with the mod. Change a copy, not this: the mod may write it again.") })
+                {
+                    var paths = all.Where(p => Kind(p) == title).ToList();
+                    if (paths.Count == 0 || !Graphs.Canvas.ListGroup(title, paths.Count, find)) continue;
+                    foreach (var path in paths)
+                        if (Graphs.Canvas.ListRow(Path.GetFileNameWithoutExtension(path), SamePath(path, file), running.Values.Count(r => SamePath(r.File, path)), Path.GetFileName(path) + ": " + tip))
+                            Open(path);
                 }
                 GUILayout.EndScrollView();
                 GUILayout.EndVertical();
@@ -100,6 +123,7 @@ namespace EvoCore
                 CheckDisk();
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(Path.GetFileName(file) + (Dirty ? "  (unsaved)" : ""), GUILayout.ExpandWidth(true));
+                GUILayout.Label(MemoryLabel(), Rich(), GUILayout.Width(330));
                 GUILayout.Label("Line " + cursorLine, GUILayout.Width(80));
                 ComputerButtons(file);
                 GUI.enabled = Dirty;

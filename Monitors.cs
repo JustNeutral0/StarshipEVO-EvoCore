@@ -128,9 +128,18 @@ namespace EvoCore
 
         // A computer's displays in link order: monitors, and blocks another mod shows a canvas on (SurfaceAspect). A
         // mainframe's go on with its terminals' displays (Mainframe.cs).
+        internal static List<Command> LinkedList(LuaComputer computer) => Linked(computer);
+
         static List<Command> Linked(LuaComputer computer)
         {
             var list = computer.Outputs.OfType<Command>().Where(c => c is CommandDisplay || Aspect(c) > 0f).ToList();
+            // A ship computer is a display whichever way the two are linked (the game allows one link a pair): the
+            // helm link the other way round still shows the pilot's view, after the displays linked out.
+            foreach (var helm in computer.Inputs.OfType<ComputerBaseVehicle>())
+                if (!list.Contains(helm)) list.Add(helm);
+            // A linked Flight Yoke too: the player's HUD for whoever flies from that seat.
+            foreach (var yoke in computer.Inputs.OfType<CommandYoke>())
+                if (!list.Contains(yoke)) list.Add(yoke);
             if (computer is Mainframe m)
                 foreach (var terminal in Mainframes.Terminals(m))
                     foreach (var c in terminal.Outputs.OfType<Command>())
@@ -147,9 +156,63 @@ namespace EvoCore
 
         static float Aspect(Command c)
         {
+            // A ship computer (any vehicle's): its canvas is the pilot's own screen, in the screen's shape.
+            if (c is ComputerBaseVehicle || c is CommandYoke) return Screen.height > 0 ? Mathf.Round(Screen.width * 100f / Screen.height) / 100f : 16f / 9f;
             try { return SurfaceAspect != null ? SurfaceAspect(c) : 0f; }
             catch { return 0f; }
         }
+
+        // ---- The pilot's view: what a Lua Computer draws on a ship computer shows over your own screen while you
+        // fly from it, see-through where nothing is drawn. Leave the seat and it is gone. ----
+
+        public static bool PilotView = true;
+
+        // For DevBridge: one display's picture over the middle of the game's window (-1: none), to look at it
+        // without standing in front of its monitor.
+        static int peek = -1;
+        public static string Peek(int index)
+        {
+            peek = index;
+            return index < 0 ? "peek off" : displays.Values.ElementAtOrDefault(index) is Display d ? $"showing display {index}: {d.Width:0} x {d.Height:0}, {d.Cmds.Count} drawing(s)" : $"no display {index} ({displays.Count} in all)";
+        }
+
+        internal static void DrawPeek()
+        {
+            if (peek < 0 || Event.current.type != EventType.Repaint) return;
+            var d = displays.Values.ElementAtOrDefault(peek);
+            if (d == null || d.Draw == null) return;
+            var h = Screen.height * 0.7f;
+            var w = h * d.Width / Mathf.Max(1f, d.Height);
+            GUI.DrawTexture(new Rect((Screen.width - w) / 2, (Screen.height - h) / 2, w, h), d.Draw, ScaleMode.StretchToFill, false);
+        }
+
+        internal static void DrawPilotView()
+        {
+            if (!PilotView || Event.current.type != EventType.Repaint || displays.Count == 0) return;
+            foreach (var d in displays.Values)
+            {
+                if (!d.External || d.Draw == null || d.Cmds.Count == 0 || !(d.Block is ComputerBaseVehicle || d.Block is CommandYoke)) continue;
+                try
+                {
+                    // On a yoke: only while someone flies from that seat.
+                    if (d.Block is CommandYoke yoke && !yoke.isControlled.IsTrue) continue;
+                    var craft = Lua.SpaceshipOf(d.Block.brickCoord.entity?.Parent);
+                    if (craft == null || !craft.IsControlledByLocalPlayer) continue;
+                    var depth = GUI.depth;
+                    GUI.depth = 1000;   // under every window of ours
+                    GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), d.Draw, ScaleMode.StretchToFill, true);
+                    GUI.depth = depth;
+                }
+                catch { }
+            }
+        }
+
+        // For DevBridge: the pilot's views there are, and whether each would show now.
+        public static string PilotViews() => string.Join("\n", displays.Values.Where(d => d.Block is ComputerBaseVehicle || d.Block is CommandYoke).Select(d =>
+        {
+            var craft = Lua.SpaceshipOf(d.Block.brickCoord.entity?.Parent);
+            return $"{d.Block.brickData.Brick.name} on {d.Block.brickCoord.entity?.Parent?.EntityName}: {d.Width}x{d.Height}, {d.Cmds.Count} drawings, flying {craft != null && craft.IsControlledByLocalPlayer}";
+        }).DefaultIfEmpty("no pilot's view: link a Lua Computer and a ship computer, and wire a picture to that link").ToArray());
 
         // The block's current canvas picture (see-through where nothing is drawn), or null when no script draws on it.
         public static Texture CanvasTexture(Command block) =>

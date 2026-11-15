@@ -68,7 +68,7 @@ namespace EvoCore
         const string StarterGraph =
 @"# This computer's program. Output 1 follows input 1 and output 2 follows input 2.
 rate 0.1
-comment at=0,-70 size=520,50 text=""Link switches into the computer and lights out of it. Right-click empty space to add a node; Ctrl+S saves.""
+comment at=0,-70 size=520,50 text=""Link switches into the computer and lights out of it. Right-click empty space to add a part; Ctrl+S saves.""
 node 1 input index=1 at=0,0
 node 2 output index=1 at=240,0
 node 3 input index=2 at=0,100
@@ -121,7 +121,7 @@ wire 3.out 4.in
 
         // Buttons for the editors' header rows, given the open file: on the computer's own program, export it; on a
         // library file, load it into the computer.
-        internal static void ComputerButtons(string openFile)
+        internal static void ComputerButtons(string openFile, bool put = true)
         {
             var c = AttachedNow;
             if (c == null || openFile == null || Graphs.IsChipFile(openFile)) return;   // a chip goes on boards, not computers
@@ -131,7 +131,7 @@ wire 3.out 4.in
                 if (GUILayout.Button("Copy to scripts", GUILayout.Width(130))) programMessage = Export(c);
                 if (programMessage != "") GUILayout.Label(programMessage, GUILayout.Width(280));
             }
-            else if (!IsMirror(openFile) && GUILayout.Button("Put on computer", GUILayout.Width(140))) PutOnComputer(openFile);
+            else if (put && !IsMirror(openFile) && GUILayout.Button("Put on this computer", GUILayout.Width(170))) PutOnComputer(openFile);
         }
 
         // Makes a scripts\ file the attached computer's program and opens the computer's copy. Returns what happened.
@@ -170,9 +170,24 @@ wire 3.out 4.in
             try
             {
                 var target = Resolve(c, outgoing, v, out _);
-                return target != null ? Describe(target) : null;
+                if (target == null) return null;
+                var more = outgoing ? ResolveOut(c, v).Count - 1 : 0;
+                return Describe(target) + (more > 0 ? $" and {more} more" : "");
             }
             catch { return null; }
+        }
+
+        // What each number means to a script on this computer, from 1: the declared ports once there are any (an
+        // empty one is null), else the links, oldest first. For the Links tab and the input/output nodes' picker.
+        internal static List<string> LinkList(LuaComputer c, bool outgoing)
+        {
+            var list = new List<string>();
+            if (c == null) return list;
+            var d = DeclaredOf(c);
+            var ports = d == null ? 0 : outgoing ? d.Outputs.Count : d.Inputs.Count;
+            var count = ports > 0 ? ports : (outgoing ? Numbered(c) : c.Inputs).Count;
+            for (int i = 1; i <= count; i++) list.Add(LinkName(c, outgoing, i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            return list;
         }
 
         // Delete for the Graph, Script and Nodes editors: asks first, then moves the file into a "deleted" folder beside
@@ -298,6 +313,23 @@ end
             return ProgramReport();
         }
 
+        // For DevBridge: what the link tool lists on the Lua Computer nearest the player, and what a drag between it
+        // and each block it is linked with (and the ship's own computers and yokes) would offer.
+        public static string LinkToolReport()
+        {
+            var eye = Dependency.RenderPipeline.playerCamera.transform.position;
+            var c = VoxelEngine.CommandManager.commands.Datas.OfType<LuaComputer>().Where(x => x.brickCoord.entity != null)
+                .OrderBy(x => (x.brickCoord.WorldPosition - eye).sqrMagnitude).FirstOrDefault();
+            if (c == null) return "no Lua Computer";
+            var lines = new List<string> { "sockets: " + LinkSockets.DemoSockets(c) };
+            var others = c.Inputs.Concat(c.Outputs).ToList();
+            foreach (var v in VoxelEngine.CommandManager.commands.Datas)
+                if ((v is VoxelEngine.ComputerBaseVehicle || v is VoxelEngine.CommandYoke) && v.brickCoord.entity != null && v.brickCoord.entity.Parent == c.brickCoord.entity.Parent && !others.Contains(v)) others.Add(v);
+            foreach (var o in others.Distinct())
+                lines.Add($"{Describe(o)}: its sockets [{LinkSockets.DemoSockets(o)}]; drag from the computer [{LinkSockets.Demo(c, o)}]; drag to the computer [{LinkSockets.Demo(o, c)}]");
+            return string.Join("\n", lines.ToArray());
+        }
+
         // Writes every ship with a stored program to the save now (the game saves ships every so often, not on quit).
         public static string SaveComputerShips()
         {
@@ -337,21 +369,21 @@ end
             // The ship's logic tools (work in progress), folded away so they don't crowd the file list; an undoable refit
             // keeps them open so its undo stays in sight.
             var ship = c.brickCoord.entity.Parent;
-            if (graphTab && !LogicRefit.CanUndo(ship))
+            if (graphTab && !LogicRefit.CanUndo(c))
                 showShipLogic = GUILayout.Toggle(showShipLogic, (showShipLogic ? "v " : "> ") + "Ship logic (WIP)", GUI.skin.label);
-            if (!graphTab || (!showShipLogic && !LogicRefit.CanUndo(ship))) confirmRefit = false;
-            // The ship's logic gates and timers as a graph (LogicConverter): read only, the ship stays as it is.
+            if (!graphTab || (!showShipLogic && !LogicRefit.CanUndo(c))) confirmRefit = false;
+            // The ship's logic as a circuit (LogicConverter), as much of it as this computer's board takes: read only, the ship stays as it is.
             else if (GUILayout.Button("Convert ship's logic", GUILayout.Width(150)))
             {
-                var report = LogicConverter.ConvertAndSave(ship, out var made);
+                var report = LogicConverter.ConvertAndSave(ship, out var made, c);
                 if (made != null) OpenPath(made);
                 Graphs.Canvas.Say(report.Replace("\r", "").Replace("\n", "  "));
             }
             // Step 2: the converted logic onto this computer (LogicRefit), asked first; and its undo.
-            if (graphTab && LogicRefit.CanUndo(ship))
+            if (graphTab && LogicRefit.CanUndo(c))
             {
                 if (GUILayout.Button("Undo refit", GUILayout.Width(150)))
-                    Graphs.Canvas.Say(LogicRefit.Undo(ship).Replace("\r", "").Replace("\n", "  "));
+                    Graphs.Canvas.Say(LogicRefit.Undo(c).Replace("\r", "").Replace("\n", "  "));
             }
             else if (graphTab && showShipLogic)
             {
@@ -361,7 +393,7 @@ end
                 }
                 else
                 {
-                    GUILayout.Label("Run the ship's gates and timers as a circuit here? It tests first: if every output matches, the old ones are removed (no undo); if not, they stay and Undo works.", GUILayout.Width(160));
+                    GUILayout.Label("Run as much of the ship's logic as this board's edges have room for as a circuit here? It tests first: if every output matches, the old ones are removed (no undo); if not, they stay and Undo works.", GUILayout.Width(160));
                     GUILayout.BeginHorizontal(GUILayout.Width(160));
                     if (GUILayout.Button("Yes", GUILayout.Width(70)))
                     {
@@ -392,7 +424,7 @@ end
                 if (GUILayout.Button("Make it a circuit", GUILayout.Width(150))) confirmGraph = true;
                 return;
             }
-            GUILayout.Label("Put its Lua into a lua node inside a new circuit, wired to its links? It keeps running as it is.", GUILayout.Width(160));
+            GUILayout.Label("Put its Lua into a lua part inside a new circuit, wired to its links? It keeps running as it is.", GUILayout.Width(160));
             GUILayout.BeginHorizontal(GUILayout.Width(160));
             if (GUILayout.Button("Yes", GUILayout.Width(70)))
             {
@@ -403,7 +435,7 @@ end
                 wrapped[c] = lua;
                 OpenPath(Mirror(c));
                 nextScan = 0f;
-                programMessage = "Now a circuit: its Lua is in the lua node (click it to see the code). " + copied;
+                programMessage = "Now a circuit: its Lua is in the lua part (click it to see the code). " + copied;
             }
             if (GUILayout.Button("No", GUILayout.Width(70))) confirmGraph = false;
             GUILayout.EndHorizontal();

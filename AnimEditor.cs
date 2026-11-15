@@ -45,29 +45,66 @@ namespace EvoCore
 
         // ---- Joints ----
 
+        // In folding groups (2026-11-15: a big ship has hundreds of joints, CX-036 Hyperion 437): the joints you
+        // named yourself first, then the rest by kind. Find narrows them by name, "Ticked only" to the ones captures
+        // take. A row has its kind's colour as in the picture, and the joint under the mouse is ringed there.
+        static string jointFind = "";
+        static bool tickedOnly;
+        static string hoverJoint;   // the id of the joint whose row the mouse is over
+        static readonly System.Text.RegularExpressions.Regex plainName = new System.Text.RegularExpressions.Regex(
+            @"^(rotator|hinge|piston|slider|sliding rail|rail)( ?#?\d+)?( \(\d+\))?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        static readonly System.Text.RegularExpressions.Regex digits = new System.Text.RegularExpressions.Regex(@"\d+");
+
         static void DrawJoints(List<Anim.Joint> joints, float height)
         {
             GUILayout.BeginVertical(GUILayout.Width(380));
             GUILayout.BeginHorizontal();
-            GUILayout.Label($"Joints ({joints.Count})", GUILayout.ExpandWidth(true));
-            if (GUILayout.Button("All", GUILayout.Width(50))) foreach (var j in joints) included.Add(j.Id);
-            if (GUILayout.Button("None", GUILayout.Width(60))) included.Clear();
+            GUILayout.Label($"Joints ({joints.Count})", GUILayout.Width(110));
+            GUILayout.Label("Find", GUILayout.Width(34));
+            jointFind = GUILayout.TextField(jointFind);
             GUILayout.EndHorizontal();
-            jointScroll = GUILayout.BeginScrollView(jointScroll, GUILayout.Height(height));
+            bool Shown(Anim.Joint j) => (!tickedOnly || included.Contains(j.Id)) && (jointFind == "" || j.Name.IndexOf(jointFind, StringComparison.OrdinalIgnoreCase) >= 0);
+            var shown = joints.Where(Shown).ToList();
+            GUILayout.BeginHorizontal();
+            tickedOnly = GUILayout.Toggle(tickedOnly, "Ticked only: " + (tickedOnly ? "on" : "off"), GUI.skin.button, GUILayout.Width(140));
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button(new GUIContent("Tick shown", "Ticks every joint the list shows now."), GUILayout.Width(100))) foreach (var j in shown) included.Add(j.Id);
+            if (GUILayout.Button("Untick all", GUILayout.Width(90))) included.Clear();
+            GUILayout.EndHorizontal();
+            jointScroll = GUILayout.BeginScrollView(jointScroll, GUILayout.Height(height - 30));
             if (joints.Count == 0) GUILayout.Label("This ship has no rotators, hinges, pistons or sliding rails.");
-            foreach (var j in joints)
+            else if (shown.Count == 0) GUILayout.Label(tickedOnly && included.Count == 0 ? "No joint is ticked." : "No joint matches.");
+            bool Named(Anim.Joint j) => !plainName.IsMatch(j.Name);
+            string hovered = null;
+            var narrowed = jointFind != "" || tickedOnly;   // then every group with something in it is open
+            foreach (var (title, pick) in new (string, Func<Anim.Joint, bool>)[]
             {
-                GUILayout.BeginHorizontal();
-                var on = included.Contains(j.Id);
-                if (GUILayout.Toggle(on, "", GUILayout.Width(22)) != on) { if (on) included.Remove(j.Id); else included.Add(j.Id); }
-                GUILayout.Label(j.Name, GUILayout.Width(130));
-                var v = GUILayout.HorizontalSlider(j.Value, 0f, 1f, GUILayout.Width(140));
-                if (Mathf.Abs(v - j.Value) > 1e-4f) Anim.Move(j, v);
-                GUILayout.Label(j.System is VoxelEngine.RotatorSystem r ? $"{r.CurrentAngle:0}°" : $"{j.Value * 100f:0}%", GUILayout.Width(50));
-                GUILayout.EndHorizontal();
+                ("Named joints", Named),
+                ("Rotators", j => !Named(j) && j.Kind != "hinge" && j.Kind != "piston" && j.Kind != "slider"),
+                ("Hinges", j => !Named(j) && j.Kind == "hinge"),
+                ("Pistons", j => !Named(j) && j.Kind == "piston"),
+                ("Rails", j => !Named(j) && j.Kind == "slider"),
+            })
+            {
+                var list = shown.Where(pick).OrderBy(j => digits.Replace(j.Name, m => m.Value.PadLeft(6, '0')), StringComparer.OrdinalIgnoreCase).ToList();
+                if (list.Count == 0 || !Graphs.Canvas.ListGroup(title, list.Count, narrowed ? "*" : "")) continue;
+                foreach (var j in list)
+                {
+                    GUILayout.BeginHorizontal();
+                    var on = included.Contains(j.Id);
+                    if (GUILayout.Toggle(on, "", GUILayout.Width(22)) != on) { if (on) included.Remove(j.Id); else included.Add(j.Id); }
+                    var dot = GUILayoutUtility.GetRect(10, 20, GUILayout.Width(10));
+                    if (Event.current.type == EventType.Repaint) Fill(new Rect(dot.x, dot.y + 7, 7, 7), KindColour(j));
+                    GUILayout.Label(j.Name, GUILayout.Width(124));
+                    var v = GUILayout.HorizontalSlider(j.Value, 0f, 1f, GUILayout.Width(130));
+                    if (Mathf.Abs(v - j.Value) > 1e-4f) Anim.Move(j, v);
+                    GUILayout.Label(j.System is VoxelEngine.RotatorSystem r ? $"{r.CurrentAngle:0}°" : $"{j.Value * 100f:0}%", GUILayout.Width(50));
+                    GUILayout.EndHorizontal();
+                    if (Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition)) hovered = j.Id;
+                }
             }
+            if (Event.current.type == EventType.Repaint) hoverJoint = hovered;
             GUILayout.EndScrollView();
-            GUILayout.Label(included.Count == 0 ? "Captures take every joint." : $"Captures take the {included.Count} ticked.");
             GUILayout.EndVertical();
         }
 
@@ -77,7 +114,25 @@ namespace EvoCore
         {
             GUILayout.BeginVertical(GUILayout.Width(250));
             GUILayout.Label($"Poses ({lib.Poses.Count})");
-            poseScroll = GUILayout.BeginScrollView(poseScroll, GUILayout.Height(height - 90));
+            // A pose is where the joints are now, under a name.
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Name", GUILayout.Width(44));
+            poseName = GUILayout.TextField(poseName);
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(new GUIContent("Capture", "Saves where the joints are now as a pose with that name.")))
+            {
+                var name = poseName.Trim();
+                if (name == "") message = "Name the pose first.";
+                else { Capture(c, lib, joints, name); pickedPose = name; poseName = ""; }
+            }
+            GUI.enabled = pickedPose != null;
+            if (GUILayout.Button(new GUIContent("Update picked", "Saves where the joints are now over the picked pose."))) Capture(c, lib, joints, pickedPose);
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+            GUILayout.Label(included.Count == 0 ? "A capture takes every joint. Tick joints to take only those." : $"A capture takes the {included.Count} ticked joint{(included.Count == 1 ? "" : "s")}.", Graphs.Canvas.SmallNote());
+            GUILayout.Space(6);
+            poseScroll = GUILayout.BeginScrollView(poseScroll, GUILayout.Height(height - 120));
             foreach (var name in lib.Poses.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList())
             {
                 GUILayout.BeginHorizontal();
@@ -96,20 +151,8 @@ namespace EvoCore
                 }
                 GUILayout.EndHorizontal();
             }
+            if (lib.Poses.Count == 0) GUILayout.Label("No poses yet. Move the joints with their sliders, name the pose above, and press Capture.", Graphs.Canvas.SmallNote());
             GUILayout.EndScrollView();
-            GUILayout.Label("New pose:");
-            poseName = GUILayout.TextField(poseName);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Capture"))
-            {
-                var name = poseName.Trim();
-                if (name == "") message = "Name the pose first.";
-                else { Capture(c, lib, joints, name); pickedPose = name; poseName = ""; }
-            }
-            GUI.enabled = pickedPose != null;
-            if (GUILayout.Button("Update picked")) Capture(c, lib, joints, pickedPose);
-            GUI.enabled = true;
-            GUILayout.EndHorizontal();
             GUILayout.EndVertical();
         }
 
@@ -134,6 +177,7 @@ namespace EvoCore
             foreach (var name in lib.Clips.Keys.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList())
                 if (GUILayout.Toggle(name == pickedClip, name, GameLook.TabStyle(), GUILayout.Width(110)) && name != pickedClip) { pickedClip = name; scrub = 0f; }
             GUILayout.FlexibleSpace();
+            GUILayout.Label("New clip's name", GUILayout.Width(128));
             clipName = GUILayout.TextField(clipName, GUILayout.Width(140));
             if (GUILayout.Button("New clip", GUILayout.Width(90)))
             {
@@ -397,9 +441,11 @@ namespace EvoCore
             {
                 if (!pivots.TryGetValue(j, out var pivot)) continue;
                 var at = C(pivot);
-                Graphs.Canvas.Dot(at, j == near ? 7f : 5.5f, KindColour(j));
+                var pointed = j == near || j.Id == hoverJoint;
+                Graphs.Canvas.Dot(at, pointed ? 7f : 5.5f, KindColour(j));
                 if (included.Contains(j.Id)) Graphs.Canvas.Ring(at, 10f, new Color(1f, 0.82f, 0.3f));
-                if (joints.Count <= 24 || j == near)
+                if (j.Id == hoverJoint) Graphs.Canvas.Ring(at, 14f, Color.white);
+                if (joints.Count <= 24 || pointed)
                     GUI.Label(new Rect(at.x + 9, at.y - 10, 220, 20), j == near ? $"{j.Name}  {j.Value * 100f:0}%" : j.Name, Label());
             }
             GUI.Label(new Rect(8, r.height - 22, r.width - 16, 20), "Drag to orbit, scroll to zoom, click a joint to tick it for captures.", Label());

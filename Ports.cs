@@ -12,8 +12,8 @@ namespace EvoCore
 {
     // Ports: named link slots on a Lua Computer, so a program never has to trust link order.
     //  - The program declares them: ports.declare{ inputs = {"throttle"}, outputs = {"lights"}, channels = {"nav"} }
-    //    (a graph declares the ones its port in / port out / send / receive nodes use).
-    //  - Which linked block sits in which port is chosen with the link tool's picker or the Computer screen's Links tab,
+    //    (a circuit declares the ones its link in, link out and bundle parts name).
+    //  - Which linked block sits in which port is chosen with the link tool (LinkSockets.cs) or the Computer screen's Links tab,
     //    and saved in the computer block (LuaComputer.PortMap), keyed by the block itself, not by link order.
     //  - Inputs and outputs: inputs.get("throttle"), outputs.set("lights", true). An input port reads its block's
     //    on/off state or one of its readouts (a thruster's thrust...). With ports declared, numbers count the declared
@@ -23,11 +23,15 @@ namespace EvoCore
     //  - Channels are two-way between two linked computers: one ordinary game link (the game allows no loops, so
     //    there can't be one each way) is the cable, and both ends send whole messages over it (numbers, text,
     //    tables): ports.send("nav", { heading = 90 }) on one, on_message(port, msg) / ports.last("nav") on the other.
+    //  - An output port can hold several blocks (a group, 2026-11-13): one link out drives them all with the same
+    //    signal, as one game gate links to many targets. Each is its own "out" line with the same port name.
     // PortMap lines, tab separated: in <port> <block> <value> / out <port> <block> / disp <port> <block> /
-    // ch <port> <computer> <their port> / ord - <block>,
+    // ch <port> <computer> <their port> / ord - <block> / ordo - <block> / grp - <block> <the block it rides with>,
     // where a block is "<child entity id>.<instance id>" on the computer's own ship. The ord lines are the inputs in
     // the order they were linked: the game rebuilds a block's incoming links on loading, in whatever order their
-    // senders load, so the computer keeps the order itself.
+    // senders load, so the computer keeps the order itself. The ordo lines do the same for the links out: the
+    // game's own order of a block's outgoing links changes as links are added and removed (seen 2026-11-14: the
+    // third link out came first), so "out 1" would not stay the same block.
     public static partial class Lua
     {
         internal class Declared
@@ -79,7 +83,7 @@ namespace EvoCore
             foreach (var line in text.Split('\n'))
             {
                 var w = line.Split('\t');
-                if (w.Length < 3 || (w[0] != "in" && w[0] != "out" && w[0] != "ch" && w[0] != "disp" && w[0] != "ord")) continue;
+                if (w.Length < 3 || (w[0] != "in" && w[0] != "out" && w[0] != "ch" && w[0] != "disp" && w[0] != "ord" && w[0] != "ordo" && w[0] != "grp")) continue;
                 list.Add(new PortLink { Kind = w[0], Port = w[1], Key = w[2], Extra = w.Length > 3 ? w[3] : "" });
             }
             portLinks[c] = (text, list);
@@ -104,6 +108,28 @@ namespace EvoCore
             Store(c, links);
         }
 
+        // A new link out of the computer: last in the kept order of links out.
+        internal static void NoteLinkedOut(LuaComputer c, ICommand to)
+        {
+            var key = KeyOf(to);
+            if (key == "") return;
+            // It starts as a link out of its own: group lines left from an earlier link of this block (riding, or
+            // being ridden with) are dropped here. Not when the link is removed: storing from inside the game's
+            // unlink loses links (the computer's data is sent while the link is half gone; seen 2026-11-14).
+            var order = c.Outputs.Select(KeyOf).Where(k => k != key).Concat(new[] { key }).ToList();
+            var links = LinksOf(c).Where(l => l.Kind != "ordo" && !(l.Kind == "grp" && (l.Key == key || l.Extra == key))).ToList();
+            foreach (var k in order) links.Add(new PortLink { Kind = "ordo", Port = "-", Key = k });
+            Store(c, links);
+        }
+
+        internal static List<ICommand> OrderedOut(LuaComputer c, List<ICommand> outputs)
+        {
+            var order = LinksOf(c).Where(l => l.Kind == "ordo").Select(l => l.Key).ToList();
+            if (order.Count == 0 || outputs.Count < 2) return outputs;
+            int At(ICommand x) { var i = order.IndexOf(KeyOf(x)); return i < 0 ? int.MaxValue : i; }
+            return outputs.OrderBy(At).ToList();
+        }
+
         // Incoming links in the kept order; ones it doesn't know (linked before it was kept) stay in the game's order, last.
         internal static List<ICommand> Ordered(LuaComputer c, List<ICommand> inputs)
         {
@@ -126,6 +152,86 @@ namespace EvoCore
             var links = LinksOf(c).Where(l => !(l.Kind == "out" && l.Port == port)).ToList();
             links.Add(new PortLink { Kind = "out", Port = port, Key = KeyOf(to) });
             Store(c, links);
+        }
+
+        // Adds a block to an output port's group (it leaves any other output port it was in).
+        internal static void JoinOut(LuaComputer c, string port, ICommand to)
+        {
+            var key = KeyOf(to);
+            var links = LinksOf(c).Where(l => !(l.Kind == "out" && l.Key == key)).ToList();
+            links.Add(new PortLink { Kind = "out", Port = port, Key = key });
+            Store(c, links);
+        }
+
+        // Every block in an output port, while its game link is still there.
+        internal static List<ICommand> GroupOf(LuaComputer c, string port)
+        {
+            var keys = LinksOf(c).Where(l => l.Kind == "out" && l.Port == port).Select(l => l.Key).ToList();
+            return keys.Count == 0 ? new List<ICommand>() : c.Outputs.Where(x => keys.Contains(KeyOf(x))).ToList();
+        }
+
+        // ---- Groups on numbered links out (2026-11-14) ----
+        // A numbered link out (out 1, out 2: the links out, oldest first) can drive several blocks too. The first
+        // block linked is the connector's own; a block added to it rides with that one (a "grp" line: the rider,
+        // then the block it rides with) and isn't counted as a link out of its own. If the connector's own block
+        // is unlinked, its riders go back to being links out of their own.
+
+        static PortLink Ride(LuaComputer c, List<string> linked, string key)
+        {
+            var links = LinksOf(c);
+            var ride = links.FirstOrDefault(l => l.Kind == "grp" && l.Key == key);
+            return ride != null && ride.Extra != key && linked.Contains(ride.Extra) && !links.Any(l => l.Kind == "grp" && l.Key == ride.Extra) ? ride : null;
+        }
+
+        // The links out that numbers count: every linked block that doesn't ride with another.
+        internal static List<ICommand> Numbered(LuaComputer c)
+        {
+            var outs = c.Outputs;
+            if (!LinksOf(c).Any(l => l.Kind == "grp")) return outs;
+            var linked = outs.Select(KeyOf).ToList();
+            return outs.Where(x => Ride(c, linked, KeyOf(x)) == null).ToList();
+        }
+
+        // The blocks riding with a numbered link out's own block.
+        internal static List<ICommand> RidersOf(LuaComputer c, ICommand leader)
+        {
+            var outs = c.Outputs;
+            if (leader == null || !LinksOf(c).Any(l => l.Kind == "grp")) return new List<ICommand>();
+            var linked = outs.Select(KeyOf).ToList();
+            var key = KeyOf(leader);
+            return outs.Where(x => Ride(c, linked, KeyOf(x))?.Extra == key).ToList();
+        }
+
+        // The block a rider rides with, or null when it is a link out of its own.
+        internal static ICommand LeaderOf(LuaComputer c, ICommand block)
+        {
+            var outs = c.Outputs;
+            var ride = Ride(c, outs.Select(KeyOf).ToList(), KeyOf(block));
+            return ride == null ? null : outs.FirstOrDefault(x => KeyOf(x) == ride.Extra);
+        }
+
+        // Makes a block ride with another (anything riding with it comes along).
+        internal static void JoinGroup(LuaComputer c, string leaderKey, ICommand block)
+        {
+            var key = KeyOf(block);
+            if (key == "" || key == leaderKey) return;
+            var links = LinksOf(c).Where(l => !(l.Kind == "grp" && (l.Key == key || l.Key == leaderKey))).ToList();
+            foreach (var l in links) if (l.Kind == "grp" && l.Extra == key) l.Extra = leaderKey;
+            links.Add(new PortLink { Kind = "grp", Port = "-", Key = key, Extra = leaderKey });
+            Store(c, links);
+        }
+
+        internal static void LeaveGroup(LuaComputer c, ICommand block)
+        {
+            var key = KeyOf(block);
+            if (LinksOf(c).Any(l => l.Kind == "grp" && l.Key == key)) Store(c, LinksOf(c).Where(l => !(l.Kind == "grp" && l.Key == key)).ToList());
+        }
+
+        // Takes one block out of a port, leaving the rest of its group.
+        internal static void Clear(LuaComputer c, string kind, string port, ICommand block)
+        {
+            var key = KeyOf(block);
+            Store(c, LinksOf(c).Where(l => !(l.Kind == kind && l.Port == port && l.Key == key)).ToList());
         }
 
         internal static void AssignDisplay(LuaComputer c, string port, ICommand display)
@@ -172,14 +278,16 @@ namespace EvoCore
             if (link == null) return;
             if (kind == "ch" && PartnerOf(c, link) is LuaComputer other)
                 Store(other, LinksOf(other).Where(l => !(l.Kind == "ch" && l.Port == link.Extra && l.Key == KeyOf(c))).ToList());
-            Store(c, LinksOf(c).Where(l => l != link).ToList());
+            Store(c, LinksOf(c).Where(l => !(l.Kind == kind && l.Port == port)).ToList());
         }
 
-        // The linked block a port's link points at, while the game link is still there.
+        // The linked block a port's link points at, while the game link is still there. An input port may also sit
+        // on a block the computer links out to: the game allows no loop of links, so a block the program both
+        // reads and drives (a switch it sets and also watches) has only the link out, and is read back down it.
         internal static ICommand TargetOf(LuaComputer c, PortLink link)
         {
             if (link == null) return null;
-            var list = link.Kind == "in" ? c.Inputs : link.Kind == "out" || link.Kind == "disp" ? c.Outputs : c.Inputs.Concat(c.Outputs).ToList();
+            var list = link.Kind == "out" || link.Kind == "disp" ? c.Outputs : c.Inputs.Concat(c.Outputs).ToList();
             return list.FirstOrDefault(x => KeyOf(x) == link.Key);
         }
 
@@ -193,6 +301,9 @@ namespace EvoCore
         static readonly Dictionary<(ICommand from, ICommand to), float> sent = new Dictionary<(ICommand, ICommand), float>();
 
         internal static void NoteSent(ICommand from, ICommand to, float value) => sent[(from, to)] = value;
+
+        // What a computer last sent a block, or null when it never has.
+        internal static float? SentTo(ICommand from, ICommand to) => sent.TryGetValue((from, to), out var v) ? v : (float?)null;
 
         // A linked block's plain value as `reader` sees it.
         internal static float StateOf(ICommand block, LuaComputer reader) =>
@@ -375,9 +486,28 @@ namespace EvoCore
                 return TargetOf(c, link);
             }
             if (i.Type != DataType.Number) return null;
-            var all = outgoing ? c.Outputs : c.Inputs;
+            var all = outgoing ? Numbered(c) : c.Inputs;
             var k = (int)i.Number;
             return k >= 1 && k <= all.Count ? all[k - 1] : null;
+        }
+
+        // Every block an outputs index means: a port's whole group, else the one block Resolve gives.
+        static List<ICommand> ResolveOut(LuaComputer c, DynValue i)
+        {
+            var names = DeclaredOf(c)?.Outputs;
+            string name = null;
+            if (i.Type == DataType.String) name = i.String;
+            else if (i.Type == DataType.Number && names != null && names.Count > 0)
+            {
+                var n = (int)i.Number;
+                if (n >= 1 && n <= names.Count) name = names[n - 1];
+            }
+            if (name != null) return GroupOf(c, name);
+            var one = Resolve(c, true, i, out _);
+            if (one == null) return new List<ICommand>();
+            var group = new List<ICommand> { one };
+            group.AddRange(RidersOf(c, one));
+            return group;
         }
 
         // What on_input sees: with input ports declared, one entry per port (by name); without, one per link.

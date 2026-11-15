@@ -1,6 +1,7 @@
 -- unpack.lua: a stock node (EvoCore; delete it to get the stock one back).
 return {
-  help = "unpacks a number from pack back into its four values (use the same lo, hi and steps)",
+  title = "decode values",
+  help = "the other end of encode values: turns its one number back into four values (use the same lo, hi and steps)",
   category = "Encode",
   ins = { "in" },
   outs = { "a", "b", "c", "d" },

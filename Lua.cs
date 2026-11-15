@@ -246,7 +246,8 @@ end
                 libVersion = v;
             }
             catch (Exception e) { Core.Log.Error("Lua lib scan failed: " + e.Message); }
-            foreach (var command in CommandManager.commands.Datas)
+            // Every block, and the boards in Server Racks (Rack.cs), which are computers without being blocks.
+            foreach (var command in Racks.WithBoards(CommandManager.commands.Datas))
             {
                 if (!(command is Command host) || host.brickCoord.entity == null) continue;
                 string file = null, source = null;
@@ -382,6 +383,7 @@ end
             running.Remove(host);
             r.Script = null;
             r.Context.Stop();
+            if (host is LuaComputer computer) LightColours.Release(computer);
             // Put a screen's own text back, in case the script changed what it showed.
             if (host is CommandInputText screen && screen.textMeshPro != null) screen.textMeshPro.SetText(screen.data.text);
         }
@@ -502,6 +504,73 @@ end
             public string planet => Nearest(out var body, out _) ? body.name : "";
             public double altitude => Nearest(out var body, out var distance) ? distance - body.radius : 0.0;
 
+            // Where the ship is in its star system, in metres along the system's own axes (the same numbers whatever
+            // the game has made its working origin), and how it is turned about each of those axes, in degrees 0 to 360.
+            public double x => Position().x;
+            public double y => Position().y;
+            public double z => Position().z;
+            public double rot_x => c.Ship != null ? c.Ship.transform.eulerAngles.x : 0.0;
+            public double rot_y => c.Ship != null ? c.Ship.transform.eulerAngles.y : 0.0;
+            public double rot_z => c.Ship != null ? c.Ship.transform.eulerAngles.z : 0.0;
+
+            // The game keeps the world near its camera: a system position is the world one less the floating origin.
+            (double x, double y, double z) Position()
+            {
+                if (c.Ship == null) return (0, 0, 0);
+                var p = c.Ship.transform.position;
+                var o = PositionManager.FloatingOrigin;
+                return ((double)p.x - o.x, (double)p.y - o.y, (double)p.z - o.z);
+            }
+
+            // Attitude, in degrees: heading (0 north, clockwise), pitch (nose up +), roll (right wing down +). Within
+            // one radius of a planet or moon they're against its surface: up is away from its centre, north toward
+            // its pole (the system's up axis). Farther out they're against the system: up is the system's up axis and
+            // north its forward axis.
+            public double heading => Attitude().x;
+            public double pitch => Attitude().y;
+            public double roll => Attitude().z;
+
+            // Where the system's star is, against the ship, in degrees: bearing (0 the nose, clockwise from above)
+            // and elevation (up from the deck). sun_direction is the two as one number, as a direction wire carries it.
+            public double sun_bearing => JointAim.Sun(c.Ship, out var to) ? JointAim.Against(c.Ship, to).x : 0.0;
+            public double sun_elevation => JointAim.Sun(c.Ship, out var to) ? JointAim.Against(c.Ship, to).y : 0.0;
+            public double sun_direction
+            {
+                get
+                {
+                    if (!JointAim.Sun(c.Ship, out var to)) return -1.0;
+                    var a = JointAim.Against(c.Ship, to);
+                    return JointAim.Pack(a.x, a.y);
+                }
+            }
+
+            Vector3 Attitude()
+            {
+                if (c.Ship == null) return Vector3.zero;
+                Vector3 up = Vector3.up, pole = Vector3.forward;
+                if (Nearest(out var body, out var distance) && distance < body.radius * 2f)
+                {
+                    var a = c.Ship.SkyTransform.SystemPosition;
+                    var b = body.SystemPosition;
+                    var away = new Vector3(a.x - b.x, a.y - b.y, a.z - b.z);
+                    if (away.sqrMagnitude > 0f) { up = away.normalized; pole = Vector3.up; }
+                }
+                var north = Vector3.ProjectOnPlane(pole, up);
+                if (north.sqrMagnitude < 1e-6f) north = Vector3.ProjectOnPlane(Vector3.forward, up);   // over a pole
+                north.Normalize();
+                var east = Vector3.Cross(up, north);
+                var nose = c.Ship.transform.forward;
+                var flat = Vector3.ProjectOnPlane(nose, up);
+                var heading = flat.sqrMagnitude < 1e-6f ? 0f : Mathf.Atan2(Vector3.Dot(flat, east), Vector3.Dot(flat, north)) * Mathf.Rad2Deg;
+                if (heading < 0f) heading += 360f;
+                var pitch = Mathf.Asin(Mathf.Clamp(Vector3.Dot(nose, up), -1f, 1f)) * Mathf.Rad2Deg;
+                // Roll: how far the right wing sits below level (level: square to both up and the nose).
+                var level = Vector3.Cross(up, nose);
+                var wing = c.Ship.transform.right;
+                var roll = level.sqrMagnitude < 1e-6f ? 0f : Mathf.Atan2(-Vector3.Dot(wing, up), Vector3.Dot(wing, level.normalized)) * Mathf.Rad2Deg;
+                return new Vector3(heading, pitch, roll);
+            }
+
             bool Nearest(out World.SolarBody body, out float distance)
             {
                 body = null;
@@ -544,6 +613,34 @@ end
             public string name => other.EntityName;
             public double distance => (other.ParentSystemPosition - ship.ParentSystemPosition).ToVector3().magnitude;
             public double speed => other.Rigidbody != null ? other.Rigidbody.LinearVelocity.magnitude : 0.0;
+
+            Vector3 To() => (other.ParentSystemPosition - ship.ParentSystemPosition).ToVector3();
+
+            // Where it is from the ship, along the ship's right, up and forward (a direction, length 1):
+            // local right, up, fwd = ship.target.direction()
+            public DynValue direction()
+            {
+                var craft = SpaceshipOf(ship);
+                var to = To();
+                if (craft == null || to.sqrMagnitude < 1e-6f) return DynValue.NewTuple(DynValue.NewNumber(0), DynValue.NewNumber(0), DynValue.NewNumber(1));
+                to.Normalize();
+                return DynValue.NewTuple(
+                    DynValue.NewNumber(Vector3.Dot(to, craft.WorldRight)),
+                    DynValue.NewNumber(Vector3.Dot(to, craft.WorldUp)),
+                    DynValue.NewNumber(Vector3.Dot(to, craft.WorldForward)));
+            }
+
+            // How fast the gap between you is closing, metres a second (negative: it's opening).
+            public double closing
+            {
+                get
+                {
+                    var to = To();
+                    if (ship.Rigidbody == null || to.sqrMagnitude < 1e-6f) return 0.0;
+                    Vector3 mine = ship.Rigidbody.LinearVelocity, theirs = other.Rigidbody != null ? (Vector3)other.Rigidbody.LinearVelocity : Vector3.zero;
+                    return Vector3.Dot(mine - theirs, to.normalized);
+                }
+            }
         }
 
         public class ScreenApi
@@ -573,7 +670,7 @@ end
                 {
                     var d = DeclaredOf(computer);
                     var names = d == null ? null : outgoing ? d.Outputs : d.Inputs;
-                    return names != null && names.Count > 0 ? names.Count : All.Count;
+                    return names != null && names.Count > 0 ? names.Count : outgoing ? Numbered(computer).Count : All.Count;
                 }
             }
 
@@ -596,11 +693,33 @@ end
             // all links. Numbers outside 0-1 are clamped.
             public void set(DynValue i, object value)
             {
-                var target = Resolve(computer, outgoing, i, out _);
-                if (!outgoing || target == null) return;
+                if (!outgoing) return;
                 var state = ToState(value);
-                NoteSent(computer, target, state);
-                LuaComputer.Send(target, state);
+                foreach (var target in ResolveOut(computer, i))
+                {
+                    NoteSent(computer, target, state);
+                    LuaComputer.Send(target, state);
+                }
+            }
+
+            // Outputs only: a colour (one number, 0xRRGGBB) down one link or port: the lights there show it. Below
+            // zero is "no colour": they show their own paint again.
+            public void colour(DynValue i, double value)
+            {
+                if (!outgoing) return;
+                LightColours.Set(computer, i.ToPrintString(), ResolveOut(computer, i), value);
+            }
+
+            // Outputs only, for rotors and hinges (JointAim.cs): an angle in degrees, or a direction (one number, a
+            // bearing and elevation against the ship), down one link or port. Other blocks there are left alone.
+            public void angle(DynValue i, double degrees)
+            {
+                if (outgoing) JointAim.Angle(ResolveOut(computer, i), degrees);
+            }
+
+            public void aim(DynValue i, double direction)
+            {
+                if (outgoing) JointAim.Aim(computer, ResolveOut(computer, i), direction);
             }
 
             public void all(object value)
@@ -639,16 +758,79 @@ end
 
         internal static void RescanSoon() => nextScan = 0f;
 
-        // The stock lib files, scripts, graph nodes and apps (embedded from _ModDev\EvoCore\lib, scripts, nodes and apps) are
-        // written when missing, never over edits.
+        // The stock lib files, scripts, parts, templates and apps (embedded from _ModDev\EvoCore\lib, scripts, nodes,
+        // templates and apps) are written when missing. When the mod's stock files have changed since the last
+        // start (an update), the ones on disk that differ are replaced, each with a copy kept (RefreshStock).
+        static (string prefix, string dir, string extension)[] StockFolders() => new[]
+        {
+            ("EvoCore.lib.", LibDir, ".lua"),
+            ("EvoCore.scripts.", ScriptsDir, ".lua"),
+            ("EvoCore.nodes.", Graphs.NodesDir, ".lua"),
+            ("EvoCore.templates.", Graphs.TemplatesDir, ".circuit"),
+            ("EvoCore.apps.", Apps.Dir, ".lua"),
+            ("EvoCore.apps.", Apps.Dir, ".circuit"),
+        };
+
         static void WriteStockLibs()
         {
-            WriteStock("EvoCore.lib.", LibDir);
-            WriteStock("EvoCore.scripts.", ScriptsDir);
-            WriteStock("EvoCore.nodes.", Graphs.NodesDir);
-            WriteStock("EvoCore.templates.", Graphs.TemplatesDir, ".circuit");
-            WriteStock("EvoCore.apps.", Apps.Dir);
-            WriteStock("EvoCore.apps.", Apps.Dir, ".circuit");
+            try { RefreshStock(); }
+            catch (Exception e) { Core.Log.Warning("Couldn't refresh the stock files: " + e.Message); }
+            foreach (var f in StockFolders()) WriteStock(f.prefix, f.dir, f.extension);
+        }
+
+        // An update's changed stock files reach an install that already has the old ones (2026-11-15, the user:
+        // "Yes, with backup"; before, a player coming from 0.15.2 kept eight old parts and two old templates).
+        // stock.txt holds a stamp of the stock files the mod last wrote. While it matches this build's nothing is
+        // touched, so a change made to a stock file stays until the next update. When it doesn't (an update, or an
+        // install from before the stamp), every stock file on disk that differs from this build's is replaced, and
+        // the one replaced is kept under replaced\<date time>\<folder>.
+        static void RefreshStock()
+        {
+            var asm = typeof(Lua).Assembly;
+            var root = Path.Combine(Paths.UserData, "EvoCore");
+            var marker = Path.Combine(root, "stock.txt");
+            string Plain(string text) => text.Replace("\r\n", "\n");
+            var files = new List<(string path, string text)>();
+            foreach (var f in StockFolders())
+                foreach (var res in asm.GetManifestResourceNames().Where(n => n.StartsWith(f.prefix) && n.EndsWith(f.extension)).OrderBy(n => n, StringComparer.Ordinal))
+                    using (var reader = new StreamReader(asm.GetManifestResourceStream(res)))
+                        files.Add((Path.Combine(f.dir, res.Substring(f.prefix.Length)), reader.ReadToEnd()));
+            string stamp;
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+                stamp = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n", files.Select(x => Path.GetFileName(x.path) + "\n" + Plain(x.text)).ToArray())))).Replace("-", "");
+            if (System.IO.File.Exists(marker) && System.IO.File.ReadAllText(marker).Trim() == stamp) return;
+            var kept = Path.Combine(Path.Combine(root, "replaced"), DateTime.Now.ToString("yyyy-MM-dd HHmmss"));
+            var replaced = 0;
+            foreach (var (path, text) in files)
+            {
+                if (!System.IO.File.Exists(path) || Plain(System.IO.File.ReadAllText(path)) == Plain(text)) continue;
+                var to = Path.Combine(Path.Combine(kept, Path.GetFileName(Path.GetDirectoryName(path))), Path.GetFileName(path));
+                Directory.CreateDirectory(Path.GetDirectoryName(to));
+                System.IO.File.Copy(path, to, true);
+                System.IO.File.WriteAllText(path, text);
+                replaced++;
+            }
+            Directory.CreateDirectory(root);
+            System.IO.File.WriteAllText(marker, stamp);
+            if (replaced > 0) Core.Log.Msg($"The mod's stock files changed: replaced {replaced} on disk; the ones replaced are kept in {kept}");
+        }
+
+        // The names (no extension) of the files the mod ships into a folder: "EvoCore.scripts.", "EvoCore.nodes."...
+        static readonly Dictionary<string, HashSet<string>> stockNames = new Dictionary<string, HashSet<string>>();
+
+        internal static HashSet<string> StockNames(string prefix)
+        {
+            if (stockNames.TryGetValue(prefix, out var known)) return known;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var resource in typeof(Lua).Assembly.GetManifestResourceNames())
+                    if (resource.StartsWith(prefix, StringComparison.Ordinal))
+                        names.Add(Path.GetFileNameWithoutExtension(resource.Substring(prefix.Length)));
+            }
+            catch { }
+            stockNames[prefix] = names;
+            return names;
         }
 
         static void WriteStock(string prefix, string dir, string extension = ".lua")
@@ -703,7 +885,6 @@ end
         }
 
         static bool graphMode;
-        internal static void ShowGraphs() => graphMode = true;
 
         [ModSettingsTab("Scripts")]
         static void DrawTab()

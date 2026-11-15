@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using Game;
 using Manager;
@@ -247,14 +248,6 @@ end
             return "animtest restored" + (b != null ? ", talker removed" : "");
         }
 
-        // Opens the link tool's picker as if animtest had just been linked to the talker (for a screenshot).
-        public static string PickerDemo()
-        {
-            var a = Computer();
-            var b = Talker();
-            return a == null || b == null ? "need both computers" : LinkPicker.Demo(a, b);
-        }
-
         // Link order test: links the rig's computer to its joints in a known order (rotator, piston, hinge) and
         // reports what the computer then calls output 1, 2, 3; LinkOrder() reads it again (after a reload).
         public static string LinkTest()
@@ -275,6 +268,107 @@ end
             var kinds = Anim.Joints(rig).ToDictionary(j => (ICommand)j.System, j => j.Kind);
             return "outputs: " + string.Join(", ", computer.Outputs.Select((o, i) => $"{i + 1}={(kinds.TryGetValue(o, out var k) ? k : o.OverTextIndirect)}").ToArray());
         }
+
+        // ---- Angles and directions (JointAim.cs) ----
+
+        static List<RotatorSystem> Rotators() =>
+            CommandManager.commands.Datas.OfType<RotatorSystem>().Where(r => r.brickCoord.entity != null && r.brickCoord.entity.Parent == rig).ToList();
+
+        // Puts a second hinge on the rotator's turning part, `y` grid units up it, for the rotor-carries-a-hinge case.
+        public static string Stack(int y)
+        {
+            var rotor = Rotators().FirstOrDefault(r => r.brickCoord.brickData.brickId == TabMechanism.ROTATOR.brickID);
+            if (rotor?.ChildrenEntity == null) return "no rotator with a turning part";
+            var hinge = Part(TabMechanism.HINGE, 0);
+            hinge.gridPosition = new Vector3i(0, y, 0);
+            Dependency.PlayerManager.NetworkedBuilder.LocalVoxelAction(new VoxelActionData { type = VoxelActionType.build, brickData = hinge, entityID = rotor.ChildrenEntity.ID });
+            return "asked for a hinge on the rotator; JointReport() in a few seconds";
+        }
+
+        // Each rotor and hinge: what it stands on, its angle, and which way its top (hinge) or forward mark (rotor)
+        // points against the rig, as bearing / elevation.
+        public static string JointReport()
+        {
+            if (rig == null) return "no rig";
+            return string.Join("; ", Rotators().Select(r =>
+            {
+                var hinge = r.brickCoord.brickData.brickId == TabMechanism.HINGE.brickID;
+                var on = r.brickCoord.entity is ChildrenEntity ? "on a joint" : "on the hull";
+                var axis = r.brickCoord.entity.transform.rotation * r.LocalAxis;
+                var points = JointAim.Against(rig, Quaternion.AngleAxis(r.CurrentAngle, axis) * (r.brickCoord.entity.transform.rotation * r.LocalUpAxis));
+                var top = r.ChildrenEntity != null ? JointAim.Against(rig, r.ChildrenEntity.transform.up) : Vector2.zero;
+                return $"{(hinge ? "hinge" : "rotor")} {on}: {r.CurrentAngle:0.0} deg (state {r.tmpState:0.000} -> {r.State:0.000}), points {points.x:0.0} / {points.y:0.0}, its part's up {top.x:0.0} / {top.y:0.0}";
+            }).ToArray());
+        }
+
+        // Straight to JointAim, with the rig's rotors and hinges as if on one link out: "all" of them, only those on
+        // the "hull", or only those on a "joint".
+        public static string Aim(float bearing, float elevation, string which)
+        {
+            var computer = Computer();
+            if (computer == null) return "no rig computer";
+            var joints = Rotators().Where(r => which == "all" || (which == "hull") != (r.brickCoord.entity is ChildrenEntity)).Cast<ICommand>().ToList();
+            JointAim.Aim(computer, joints, JointAim.Pack(bearing, elevation));
+            return $"aimed {joints.Count} joint(s) at {bearing} / {elevation}; " + JointReport();
+        }
+
+        public static string Angle(float degrees)
+        {
+            JointAim.Angle(Rotators().Cast<ICommand>(), degrees);
+            return JointReport();
+        }
+
+        // The rig's computer runs a circuit from the scripts folder, with the rotor and the hinge it carries on the
+        // port out "tracker" and the hull's hinge on the port out "hinge".
+        public static string Circuit(string file)
+        {
+            var computer = Computer();
+            var path = System.IO.Path.Combine(Lua.ScriptsDir, file);
+            if (computer == null || !System.IO.File.Exists(path)) return "no rig computer or no such file";
+            var said = new List<string>();
+            foreach (var r in Rotators())
+            {
+                if (!computer.targets.Contains(r) && CommandCommon.CanLinkToCommand(computer, r)) CommandCommon.LinkToCommand(computer, r, onLoad: false, onInit: false);
+                var hullHinge = r.brickCoord.brickData.brickId == TabMechanism.HINGE.brickID && !(r.brickCoord.entity is ChildrenEntity);
+                Lua.JoinOut(computer, hullHinge ? "hinge" : "tracker", r);
+                said.Add((hullHinge ? "hinge" : "tracker") + (computer.targets.Contains(r) ? "" : " (not linked)"));
+            }
+            computer.SetProgram("graph", System.IO.File.ReadAllText(path));
+            Lua.RescanSoon();
+            return "running " + file + "; ports: " + string.Join(", ", said.ToArray());
+        }
+
+        // A switch and a sequencer gate on the rig, switch -> sequencer -> the hull hinge, for the converter and the
+        // refit: Sequencer(0) places them, Sequencer(1) links them and sets the two values, Sequencer(2) flips the switch.
+        public static string Sequencer(int step)
+        {
+            if (rig == null) return "no rig";
+            if (step == 0)
+            {
+                void Put(BrickInstanceData brick) =>
+                    Dependency.PlayerManager.NetworkedBuilder.LocalVoxelAction(new VoxelActionData { type = VoxelActionType.build, brickData = brick, entityID = rig.ID });
+                Put(Hull(3)); Put(Hull(-3));
+                Put(Part(TabLogic.SWITCH_BUTTON, 96));
+                Put(Part(TabLogic.SEQUENCER, -96));
+                return "asked for a switch and a sequencer; Sequencer(1) in a few seconds";
+            }
+            var sw = CommandManager.commands.Datas.OfType<CommandSwitch>().FirstOrDefault(c => c.brickCoord.entity?.Parent == rig);
+            var seq = CommandManager.commands.Datas.OfType<CommandSequencerController>().FirstOrDefault(c => c.brickCoord.entity?.Parent == rig);
+            var hinge = Rotators().FirstOrDefault(r => r.brickCoord.brickData.brickId == TabMechanism.HINGE.brickID && !(r.brickCoord.entity is ChildrenEntity));
+            if (sw == null || seq == null || hinge == null) return "switch, sequencer or hinge not there yet";
+            if (step == 1)
+            {
+                if (!sw.targets.Contains(seq) && CommandCommon.CanLinkToCommand(sw, seq)) CommandCommon.LinkToCommand(sw, seq, false, false);
+                if (!seq.targets.Contains(hinge) && CommandCommon.CanLinkToCommand(seq, hinge)) CommandCommon.LinkToCommand(seq, hinge, false, false);
+                seq.SetBounds(new CommandSequencerController.SequencerParams { boundA = 0.25f, boundB = 0.8f });
+            }
+            else sw.Activate(false, Dependency.PlayerManager, sw.State > 0.5f ? 0f : 1f);
+            return $"switch {sw.State:0.##} -> sequencer {seq.State:0.###} (off {seq.sequencerParams.boundA}, on {seq.sequencerParams.boundB}) -> hinge target {hinge.State:0.###}, now {hinge.tmpState:0.###}; " +
+                   $"linked {sw.targets.Contains(seq)} / {seq.targets.Contains(hinge)}";
+        }
+
+        public static string Sun() =>
+            rig == null ? "no rig" : JointAim.Sun(rig, out var to) ? $"sun at {JointAim.Against(rig, to).x:0.0} / {JointAim.Against(rig, to).y:0.0} against the rig" : "no sun direction here";
 
         public static string Joints() => rig == null ? "no rig" : string.Join(", ", Anim.Joints(rig).Select(j => $"{j.Name} {j.Value:0.00}").ToArray());
 

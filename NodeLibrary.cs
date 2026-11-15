@@ -196,7 +196,7 @@ namespace EvoCore
             if (!validNode.IsMatch(name)) { error = "use letters, numbers, spaces, - or _ in the file name"; return null; }
             if (Types.TryGetValue(name, out var existing) && !(existing.File != null && IsChipFile(existing.File)))
             {
-                error = existing.File == null ? $"a built-in node is already called \"{name}\"; rename the file" : $"{name}.lua is a node with the same name; rename one";
+                error = existing.File == null ? $"a built-in part is already called \"{name}\"; rename the file" : $"{name}.lua is a part with the same name; rename one";
                 return null;
             }
             string text;
@@ -229,9 +229,26 @@ namespace EvoCore
                 var t = new NodeType
                 {
                     Name = name, Category = "Chips", File = path, Uses = uses, Kinds = kinds,
-                    Help = help != null ? help.Substring(7).Trim() : $"a chip of {g.Nodes.Count} nodes",
+                    Help = help != null ? help.Substring(7).Trim() : $"a program of {g.Nodes.Count} parts",
                     Ins = ins, Outs = outs, Settings = settings, Source = ChipModule(g, name), ChipPorts = DeclaredPorts(g),
                 };
+                // Memory storage (2026-11-13): a chip is a program. `unit` says where it lives: on the board, taking
+                // room for what is inside it, or in a memory unit, a part of fixed size that holds it up to a limit.
+                if (!settings.ContainsKey("unit"))
+                {
+                    settings["unit"] = "board";
+                    t.Choices = new Dictionary<string, string[]> { { "unit", new[] { "board" }.Concat(MemoryUnits.Select(u => u.name)).ToArray() } };
+                    t.Docs["unit"] = "where this program lives: board (it takes room for what is inside it), or a memory unit: " +
+                        string.Join(", ", MemoryUnits.Select(u => $"{u.name} ({u.w}x{u.h} squares, {u.words:N0} words)").ToArray());
+                    // In a memory unit this program is the firmware: other programs can run on top of it as apps.
+                    if (!settings.ContainsKey("apps"))
+                    {
+                        settings["apps"] = "none";
+                        t.Multi = new HashSet<string> { "apps" };
+                        t.Docs["apps"] = "the programs that run in this memory chip on top of this one (in a memory unit only). This one is the " +
+                            "firmware: its pins are the chip's. Apps have no pins on the board; they and the firmware pass values with share and shared parts";
+                    }
+                }
                 foreach (var k in knobs) t.Docs[k.Outs[0]] = $"a setting of this chip (it starts at {SettingOr(k, "value")})";
                 foreach (var n in pinsIn) t.Docs[n.Outs[0]] = "an input pin of this chip";
                 foreach (var n in pinsOut) t.Docs[n.Ins[0]] = "an output pin of this chip";
@@ -249,7 +266,7 @@ namespace EvoCore
             if (!validNode.IsMatch(name)) { error = "use letters, numbers, spaces, - or _ in the file name"; return null; }
             if (Types.TryGetValue(name, out var existing) && existing.File == null)
             {
-                error = $"a built-in node is already called \"{name}\"; rename the file";
+                error = $"a built-in part is already called \"{name}\"; rename the file";
                 return null;
             }
             string source;
@@ -323,7 +340,25 @@ namespace EvoCore
                 }
             }
 
-            // kinds = { value = "level", hide = "onoff" }: what a port carries (number, onoff or level; number if unlisted).
+            // pick = { values = { "pilot", "forward" } }: a setting holding several of a list at once, ticked on and
+            // off in a dropdown, never typed. With `none` in the list's place nothing can be ticked too.
+            HashSet<string> several = null;
+            var pickValue = table.Get("pick");
+            if (pickValue.Type == DataType.Table)
+            {
+                several = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (choices == null) choices = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in pickValue.Table.Pairs)
+                {
+                    var key = pair.Key.CastToString();
+                    if (key == null || !settings.ContainsKey(key)) { error = $"pick: \"{key}\" isn't one of its settings"; return null; }
+                    if (pair.Value.Type != DataType.Table) { error = $"pick: {key} should be a list, like {{ \"a\", \"b\" }}"; return null; }
+                    choices[key] = pair.Value.Table.Values.Select(v => v.CastToString() ?? "").Where(v => v != "").ToArray();
+                    several.Add(key);
+                }
+            }
+
+            // kinds = { value = "level", hide = "onoff" }: what a port carries (number, onoff, level, colour or bundle; number if unlisted).
             Dictionary<string, string> kinds = null;
             var kindsValue = table.Get("kinds");
             if (kindsValue.Type == DataType.Table)
@@ -333,7 +368,7 @@ namespace EvoCore
                 {
                     var port = pair.Key.CastToString()?.ToLowerInvariant();
                     var kind = pair.Value.CastToString()?.ToLowerInvariant();
-                    if (port == null || !FloatKinds.Contains(kind)) { error = $"kinds: {port} = \"{kind}\"; use number, onoff or level"; return null; }
+                    if (port == null || !PinKinds.Contains(kind) && kind != "bundle") { error = $"kinds: {port} = \"{kind}\"; use number, onoff, level, colour, angle, direction or bundle"; return null; }
                     kinds[port] = kind;
                 }
             }
@@ -357,13 +392,39 @@ namespace EvoCore
             if (docTable.Type == DataType.Table)
                 foreach (var pair in docTable.Table.Pairs)
                     if (pair.Key.Type == DataType.String) docs[pair.Key.String] = pair.Value.CastToString() ?? "";
+            // labels = { out = "throttle" }: what a pin is called on the part
+            Dictionary<string, string> labels = null;
+            var labelTable = table.Get("labels");
+            if (labelTable.Type == DataType.Table)
+            {
+                labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in labelTable.Table.Pairs)
+                    if (pair.Key.Type == DataType.String) labels[pair.Key.String] = pair.Value.CastToString() ?? "";
+            }
             var t = new NodeType
             {
-                Name = name, Docs = docs,
-                Help = table.Get("help").CastToString() ?? "a Lua-written node",
+                Name = name, Docs = docs, Labels = labels,
+                Help = table.Get("help").CastToString() ?? "a part written in Lua",
                 Category = table.Get("category").CastToString() ?? "Custom",
-                Ins = fixedIns, Outs = fixedOuts, Settings = settings, Source = source, File = path, Declares = declares, Choices = choices, Kinds = kinds, Optional = optional,
+                Title = table.Get("title").Type == DataType.String ? table.Get("title").String : null,
+                Cells = table.Get("cells").Type == DataType.Number ? (int)table.Get("cells").Number : 0,
+                Ins = fixedIns, Outs = fixedOuts, Settings = settings, Source = source, File = path, Declares = declares, Choices = choices, Kinds = kinds, Optional = optional, Multi = several,
             };
+            // A node that draws (it declares a display) has a video pin: wired to a "video out" node it draws on that
+            // node's display port, and its own screen setting is what it uses unwired.
+            if (declares != null && declares.ContainsKey("displays") && outs.Length == fixedOuts.Length &&
+                !fixedOuts.Contains("video") && !fixedIns.Contains("video") && !settings.ContainsKey("video"))
+            {
+                t.Outs = fixedOuts.Concat(new[] { "video" }).ToArray();
+                if (t.Kinds == null) t.Kinds = new Dictionary<string, string>();
+                t.Kinds["video"] = "video";
+                if (!docs.ContainsKey("video")) docs["video"] = "its picture: wire it to a link out to draw on that monitor (unwired, the screen setting picks the monitor)";
+            }
+            // defaults = { run = 1 }: what an input reads while nothing is wired into it (0 unsaid).
+            var defaultsValue = table.Get("defaults");
+            if (defaultsValue.Type == DataType.Table)
+                foreach (var pair in defaultsValue.Table.Pairs)
+                    if (pair.Key.Type == DataType.String && pair.Value.Type == DataType.Number) t.InDefaults[pair.Key.String.ToLowerInvariant()] = pair.Value.Number;
             if (ins.Length != fixedIns.Length) t.InsOf = n => Expand(t, n, ins, "in");
             if (outs.Length != fixedOuts.Length) t.OutsOf = n => Expand(t, n, outs, "out");
             t.Code = e => CallCode(t, e);
@@ -419,19 +480,38 @@ namespace EvoCore
             return names.ToArray();
         }
 
+        // A drawing node whose picture goes nowhere: it has a video pin with no wire to a link out, in a circuit where
+        // other pictures are wired.
+        internal static bool Unshown(Graph g, Node n) =>
+            g != null && n.Outs.Contains("video") && PortKind(n, "video") == "video" && VideoPort(g, n) == null &&
+            g.Wires.Any(w => g.Nodes.TryGetValue(w.fromNode, out var from) && PortKind(from, w.fromPort) == "video");
+
         // The Lua that runs one custom node: run(inputs, settings, memory), its results onto the output wires.
         static string CallCode(NodeType t, Emit e)
         {
             // The node's own ports: a "$setting" port list depends on this node's settings.
             var nodeIns = e.Node.Ins;
-            var nodeOuts = e.Node.Outs;
+            // Its video pin is a picture, not a value: run doesn't return one.
+            var nodeOuts = e.Node.Outs.Where(o => !(t.Kinds != null && t.Kinds.TryGetValue(o, out var kind) && kind == "video")).ToArray();
             var ins = string.Join(", ", nodeIns.Select(p => $"[{LuaString(p)}] = {e.In(p)}").ToArray());
-            var settings = string.Join(", ", t.Settings.Keys.Select(k => $"[{LuaString(k)}] = {SettingValue(e.Setting(k))}").ToArray());
+            // A drawing node wired to a video out draws on that port, not the one its screen setting names.
+            string screen = null, video = null;
+            if (t.Declares != null && t.Declares.TryGetValue("displays", out screen))
+            {
+                video = VideoPort(e.graph, e.Node);
+                // Once a circuit wires any picture to a link out, a drawing node left unwired draws nothing: its
+                // picture goes nowhere. (A circuit with no video wires at all keeps the old way: the screen setting.)
+                if (video == null && Unshown(e.graph, e.Node)) return "-- its video isn't wired to a link out: it draws nothing";
+            }
+            var settings = string.Join(", ", t.Settings.Keys.Select(k =>
+                $"[{LuaString(k)}] = {(e.wiredFrom.TryGetValue(k, out var pin) ? $"V[\"{pin}\"]" : SettingValue(video != null && k == screen ? video : e.Setting(k)))}").ToArray());
             var call = $"N[{LuaString(t.Name)}].run({{{ins}}}, {{{settings}}}, {e.State})";
             if (nodeOuts.Length == 0) return call;
+            bool Whole(string o) => PortKind(e.Node, o) == "bundle";
             if (nodeOuts.Length == 1 && t.OutsOf == null)
-                return $"do local r = {call}; if type(r) == \"table\" then r = r[{LuaString(nodeOuts[0])}] end; {e.Out(nodeOuts[0])} = num(r) end";
-            return $"do local r = {call}; if type(r) ~= \"table\" then r = {{}} end; " + string.Join(" ", nodeOuts.Select(o => $"{e.Out(o)} = num(r[{LuaString(o)}]);").ToArray()) + " end";
+                return $"do local r = ({call}); if type(r) == \"table\" then r = r[{LuaString(nodeOuts[0])}] end; {e.Out(nodeOuts[0])} = {(Whole(nodeOuts[0]) ? "r or 0" : "num(r)")} end";
+            return $"do local r = ({call}); if type(r) ~= \"table\" then r = {{}} end; " +
+                   string.Join(" ", nodeOuts.Select(o => $"{e.Out(o)} = {(Whole(o) ? $"r[{LuaString(o)}] or 0" : $"num(r[{LuaString(o)}])")};").ToArray()) + " end";
         }
 
         // A setting as Lua: a number if it reads as one, else text.
@@ -478,7 +558,7 @@ return {
         internal static string NewNode(string name) =>
 $@"-- {name}.lua: a custom node. Save it and circuits using it reload.
 return {{
-  help = ""what this node does"",
+  help = ""what this part does"",
   category = ""Custom"",
   ins = {{ ""a"", ""b"" }},
   outs = {{ ""out"" }},
@@ -518,24 +598,43 @@ return {{
                 GUILayout.BeginHorizontal();
                 DrawList(height);
                 GUILayout.BeginVertical();
-                if (file == null) GUILayout.Label("Pick a node on the left, or make a new one. Nodes live in " + NodesDir + ".");
+                if (file == null) GUILayout.Label("Pick a part on the left to see or change its Lua, or make a new one. They are files in the nodes folder of UserData\\EvoCore.");
                 else DrawEditor(height);
                 GUILayout.EndVertical();
                 GUILayout.EndHorizontal();
             }
 
+            // In groups (2026-11-15): the parts you wrote first, then the ones the mod ships, under the add menu's
+            // own group names. A part whose file won't load has a red dot.
+            static string find = "";
+
             static void DrawList(float height)
             {
-                GUILayout.BeginVertical(GUILayout.Width(190));
+                GUILayout.BeginVertical(GUILayout.Width(Canvas.SideListW));
                 var made = Lua.NewRow("node");
                 if (made != null) Create(made);
-                listScroll = GUILayout.BeginScrollView(listScroll, GUILayout.Height(Mathf.Max(200, height)));
-                foreach (var path in Files())
+                find = Canvas.ListFindRow(find);
+                listScroll = GUILayout.BeginScrollView(listScroll, GUILayout.Height(Mathf.Max(200, height) + 170));
+                var stock = Lua.StockNames("EvoCore.nodes.");
+                var all = Files().Where(p => find == "" || Path.GetFileNameWithoutExtension(p).IndexOf(find, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                string GroupOf(string p)
                 {
-                    var name = Path.GetFileNameWithoutExtension(path);
-                    var broken = NodeErrors.ContainsKey(name);
-                    var label = (Same(path, file) ? "> " : "") + name + (broken ? "  (error)" : "");
-                    if (GUILayout.Button(label, GUI.skin.label)) Open(path);
+                    var name = Path.GetFileNameWithoutExtension(p);
+                    if (!stock.Contains(name)) return "Your parts";
+                    return Types.TryGetValue(name, out var t) && !string.IsNullOrEmpty(t.Category) ? t.Category : "Other";
+                }
+                var groups = all.GroupBy(GroupOf).OrderBy(g => g.Key == "Your parts" ? "" : g.Key, StringComparer.OrdinalIgnoreCase).ToList();
+                foreach (var g in groups)
+                {
+                    var paths = g.ToList();
+                    if (!Canvas.ListGroup(g.Key, paths.Count, find)) continue;
+                    foreach (var path in paths)
+                    {
+                        var name = Path.GetFileNameWithoutExtension(path);
+                        var broken = NodeErrors.ContainsKey(name);
+                        var tip = g.Key == "Your parts" ? "a part you wrote." : "a part that comes with the mod. Change a copy under another name: the mod may write this file again.";
+                        if (Canvas.ListRow(name, Same(path, file), 0, Path.GetFileName(path) + ": " + (broken ? "it won't load. " : "") + tip, broken)) Open(path);
+                    }
                 }
                 GUILayout.EndScrollView();
                 GUILayout.EndVertical();
@@ -640,7 +739,7 @@ return {{
             {
                 if (name.EndsWith(".lua", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
                 if (name == "" || !validNode.IsMatch(name)) { message = "Use letters, numbers, spaces, - or _ in the name."; return; }
-                if (Types.TryGetValue(name, out var t) && t.File == null) { message = $"A built-in node is already called \"{name}\"."; return; }
+                if (Types.TryGetValue(name, out var t) && t.File == null) { message = $"A built-in part is already called \"{name}\"."; return; }
                 if (Dirty) { message = "Save or revert " + Name + ".lua first."; return; }
                 var path = Path.Combine(NodesDir, name + ".lua");
                 try

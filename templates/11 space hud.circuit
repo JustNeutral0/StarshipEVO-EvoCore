@@ -1,0 +1,6 @@
+# A space fighter's HUD on one display: link the computer to a Display Decal (or a monitor) and it shows there.
+# The space hud part reads the ship itself; switch its pieces on and off in its settings.
+rate 0.05
+node 1 space hud at=0,0
+node 2 output index=1 at=384,0
+wire 1.video 2.link1

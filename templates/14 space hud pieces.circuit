@@ -1,0 +1,23 @@
+# The space HUD as separate pieces you can move: open the preview, press LAYOUT, and drag them about.
+# Link this computer to a display (or to the Spaceship Computer for the pilot's own screen).
+rate 0.05
+node 1 ship value=speed,power,hull,cruising at=0,0
+node 2 sight x=160 y=115 r=80 at=128,0
+node 3 reticle style=dot x=160 y=115 r=12 at=128,64
+node 4 target info x=225 y=92 w=100 at=128,128
+node 5 readout text="SPD {v}" x=70 y=105 size=14 align=right at=256,0
+node 6 meter label=PWR x=10 y=200 w=90 at=256,64
+node 7 meter label=HULL x=220 y=200 w=90 at=256,128
+node 8 label text=CRUISE when="input on" x=160 y=8 at=0,128
+node 9 output index=1 at=0,0
+wire 1.speed 5.value
+wire 1.power 6.value
+wire 1.hull 7.value
+wire 1.cruising 8.show
+wire 2.video 9.link1
+wire 3.video 9.link1
+wire 4.video 9.link1
+wire 5.video 9.link1
+wire 6.video 9.link1
+wire 7.video 9.link1
+wire 8.video 9.link1

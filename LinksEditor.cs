@@ -36,7 +36,7 @@ namespace EvoCore
             GUILayout.Label($"Ports of {c.ScriptName}: which linked block is in which port. Saved in the computer, so they don't depend on link order.", dim);
             if (d == null || !d.Any)
                 GUILayout.Label("This program declares no ports yet. In Lua: ports.declare{ inputs = {\"throttle\"}, outputs = {\"lights\"}, displays = {\"hud\"}, channels = {\"nav\"} }. " +
-                                "In a circuit, port in, port out, send and receive nodes declare theirs.", dim);
+                                "In a circuit, link in, link out, send and receive parts declare theirs.", dim);
             scroll = GUILayout.BeginScrollView(scroll, GUILayout.Height(height));
             GUILayout.BeginHorizontal();
             Column(c, "INPUTS", "in", d?.Inputs ?? new List<string>(), c.Inputs);
@@ -50,12 +50,35 @@ namespace EvoCore
             GUILayout.EndHorizontal();
 
             GUILayout.Space(14);
+            Numbered(c, d);
+            GUILayout.Space(14);
             var used = new HashSet<string>(Lua.LinksOf(c).Where(l => l.Kind != "ord").Select(l => l.Key));
             var loose = c.Inputs.Select(x => ("in from", x)).Concat(c.Outputs.Select(x => ("out to", x))).Where(x => !used.Contains(Lua.KeyOf(x.Item2))).ToList();
             GUILayout.Label("LINKS NOT IN A PORT", head);
             if (loose.Count == 0) GUILayout.Label("none", dim);
             foreach (var (dir, x) in loose) GUILayout.Label($"{dir} {Lua.Describe(x)}", dim);
             GUILayout.EndScrollView();
+        }
+
+        // What inputs.get(1), outputs.set(2, ...) and the circuit's input and output nodes mean by their numbers.
+        static void Numbered(LuaComputer c, Lua.Declared d)
+        {
+            GUILayout.Label("LINKS BY NUMBER", head);
+            GUILayout.Label("What a number means to this computer's program: the link in and link out parts' index, inputs.get(1), outputs.set(2, ...).", dim);
+            GUILayout.BeginHorizontal();
+            void Side(string title, bool outgoing, bool ports)
+            {
+                GUILayout.BeginVertical(GUILayout.Width(460));
+                GUILayout.Label(title + (ports ? "  (its ports, in the order declared)" : "  (oldest link first)"), port);
+                var list = Lua.LinkList(c, outgoing);
+                if (list.Count == 0) GUILayout.Label("   none", dim);
+                for (int i = 0; i < list.Count; i++) GUILayout.Label($"   {i + 1}   {list[i] ?? "empty"}", dim);
+                GUILayout.EndVertical();
+            }
+            Side("IN", false, d != null && d.Inputs.Count > 0);
+            GUILayout.Space(20);
+            Side("OUT", true, d != null && d.Outputs.Count > 0);
+            GUILayout.EndHorizontal();
         }
 
         static void Column(LuaComputer c, string title, string kind, List<string> ports, List<ICommand> candidates)
@@ -65,7 +88,7 @@ namespace EvoCore
             var links = Lua.LinksOf(c).Where(l => l.Kind == kind).ToList();
             if (ports.Count == 0) GUILayout.Label("none declared", dim);
             // Declared ports, then any saved ones the program no longer declares (so they can be cleared).
-            foreach (var name in ports.Concat(links.Select(l => l.Port).Where(p => !ports.Contains(p))).ToList())
+            foreach (var name in ports.Concat(links.Select(l => l.Port).Where(p => !ports.Contains(p))).Distinct().ToList())
             {
                 var link = links.FirstOrDefault(l => l.Port == name);
                 var target = Lua.TargetOf(c, link);
@@ -81,7 +104,7 @@ namespace EvoCore
                 if (link != null && GUILayout.Button("Clear", GUILayout.Width(60))) Lua.Clear(c, kind, name);
                 GUILayout.EndHorizontal();
                 var shown = link == null ? "empty" : target == null ? "its link is gone (link the block again)" :
-                    Lua.Describe(target) + (kind == "in" && link.Extra != "state" ? " · reads " + link.Extra :
+                    Lua.Describe(target) + (kind == "out" && Lua.GroupOf(c, name).Count > 1 ? $" and {Lua.GroupOf(c, name).Count - 1} more (Pick adds a block, Clear empties the port)" : "") + (kind == "in" && link.Extra != "state" ? " · reads " + link.Extra :
                                             kind == "ch" ? " · their " + link.Extra : "");
                 GUILayout.Label("   " + shown, dim);
                 if (pickKind == kind && pickPort == name) Choices(c, kind, name, candidates);
@@ -102,7 +125,7 @@ namespace EvoCore
                 foreach (var x in candidates)
                     if (GUILayout.Button(Lua.Describe(x), GUILayout.Width(280)))
                     {
-                        if (kind == "out") { Lua.AssignOut(c, name, x); Done(); }
+                        if (kind == "out") { Lua.JoinOut(c, name, x); Done(); }
                         else if (kind == "disp") { Lua.AssignDisplay(c, name, x); Done(); }
                         else pickBlock = x;
                     }

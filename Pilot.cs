@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using HarmonyLib;
 using MoonSharp.Interpreter;
@@ -14,7 +15,7 @@ namespace EvoCore
     // ship. A stopped or reloaded script lets go at once.
     //   pilot.move(right, up, forward)   held until changed; each -1 to 1, added to your keys and clamped
     //   pilot.turn(pitch, yaw, roll)     the same for turning
-    //   pilot.mode                        "standard", "boost", "cruise", "warp" or "dropoff"; set "boost" or "standard"
+    //   pilot.mode                        "standard", "boost", "cruise", "warp" or "dropoff"; set "boost", "cruise" or "standard"
     //   pilot.release()                   let go of everything
     //   pilot.flying, pilot.autopilot     whether you're flying it, and whether the autopilot has it
     // ship.velocity() gives the ship's speed along its own right, up and forward axes, for scripts that hold a speed.
@@ -29,7 +30,119 @@ namespace EvoCore
         static readonly Dictionary<ParentEntity, List<PilotInput>> pilotInputs = new Dictionary<ParentEntity, List<PilotInput>>();
         static readonly Dictionary<ParentEntity, Spaceship> spaceships = new Dictionary<ParentEntity, Spaceship>();
 
-        static void ExposePilot() => Expose("pilot", c => new PilotApi(c));
+        static void ExposePilot()
+        {
+            Expose("pilot", c => new PilotApi(c));
+            Expose("helm", c => new HelmApi(c));
+            Expose("machines", c => new MachinesApi(c));
+            Expose("matter", c => new MatterApi(c));
+        }
+
+        // What the pilot is asking for this frame, before any script adds to it: by ship, with the frame it was read.
+        static readonly Dictionary<ParentEntity, (Vector3 move, Vector3 turn, int frame)> pilotRaw = new Dictionary<ParentEntity, (Vector3, Vector3, int)>();
+
+        // The `helm` global: the ship computer this Lua Computer is linked from (link a Spaceship Computer, or any
+        // vehicle computer, into the Lua Computer). The link is what gives a program the helm: without it everything
+        // here reads 0 and the flight part does nothing. One Lua Computer reads one helm, so a second seat's
+        // computer linked to a second Lua Computer is a co-pilot's station.
+        //   helm.linked                 a ship computer is linked into this computer
+        //   helm.pilot                  someone is flying from it
+        //   helm.move()                 the pilot's own right, up, forward, each -1 to 1 (before scripts add to it)
+        //   helm.turn()                 the pilot's own pitch, yaw, roll
+        //   helm.mode                   "standard", "boost", "cruise", "warp" or "dropoff"
+        //   helm.yoke                   a Flight Yoke is linked with this computer: the helm is that seat's
+        //   helm.button(name)           the yoke's fire, fire2, gear, hotkey1 to hotkey4, while someone flies from it
+        public class HelmApi
+        {
+            readonly Context c;
+            public HelmApi(Context context) { c = context; }
+
+            // Linked either way round: the game allows one link between two blocks, and the same link carries the
+            // helm in and the pilot's view out.
+            // A Flight Yoke linked with this computer makes the helm that seat's: the ship computer is found
+            // through the yoke where it isn't linked itself, and only whoever flies from that yoke counts as the pilot.
+            ComputerBaseVehicle Vehicle
+            {
+                get
+                {
+                    if (!(c.Host is LuaComputer host)) return null;
+                    return host.Inputs.OfType<ComputerBaseVehicle>().FirstOrDefault() ?? host.Outputs.OfType<ComputerBaseVehicle>().FirstOrDefault()
+                        ?? Yokes.Select(VehicleOf).FirstOrDefault(v => v != null);
+                }
+            }
+
+            static ComputerBaseVehicle VehicleOf(CommandYoke y)
+            {
+                foreach (var item in y.targets.Items)
+                    if (item.Command is ComputerBaseVehicle v) return v;
+                return null;
+            }
+
+            List<CommandYoke> Yokes => c.Host is LuaComputer host ? host.Inputs.OfType<CommandYoke>().Concat(host.Outputs.OfType<CommandYoke>()).ToList() : new List<CommandYoke>();
+
+            // A yoke is linked with this computer: the helm belongs to that seat.
+            public bool yoke => Yokes.Count > 0;
+
+            // The yoke's own buttons, while someone flies from it: fire, fire2, gear, hotkey1 to hotkey4.
+            public bool button(string name)
+            {
+                foreach (var y in Yokes)
+                {
+                    if (!y.isControlled.IsTrue) continue;
+                    switch ((name ?? "").ToLowerInvariant())
+                    {
+                        case "fire": if (y.isFirePrimary.IsTrue) return true; break;
+                        case "fire2": if (y.isFireSecondary.IsTrue) return true; break;
+                        case "gear": if (y.isLandingGear.IsTrue) return true; break;
+                        case "hotkey1": if (y.isHotkey1.IsTrue) return true; break;
+                        case "hotkey2": if (y.isHotkey2.IsTrue) return true; break;
+                        case "hotkey3": if (y.isHotkey3.IsTrue) return true; break;
+                        case "hotkey4": if (y.isHotkey4.IsTrue) return true; break;
+                    }
+                }
+                return false;
+            }
+
+            // A key, only while someone is flying from this helm: a control that belongs to the seat.
+            public bool key(string name) => pilot && !InputBlocked && Keys(name).Any(held.Contains);
+
+            public bool linked => Vehicle != null;
+
+            public bool pilot
+            {
+                get
+                {
+                    var v = Vehicle;
+                    if (v == null) return false;
+                    var yokes = Yokes;
+                    if (yokes.Count > 0 && !yokes.Any(y => y.isControlled.IsTrue)) return false;
+                    var craft = SpaceshipOf(c.Ship);
+                    return v.State > 0.5f || craft != null && craft.IsControlledByLocalPlayer;
+                }
+            }
+
+            (Vector3 move, Vector3 turn) Raw()
+            {
+                if (!pilot || c.Ship == null || !pilotRaw.TryGetValue(c.Ship, out var raw) || Time.frameCount - raw.frame > 10) return (Vector3.zero, Vector3.zero);
+                return (raw.move, raw.turn);
+            }
+
+            static DynValue Three(Vector3 v) => DynValue.NewTuple(DynValue.NewNumber(v.x), DynValue.NewNumber(v.y), DynValue.NewNumber(v.z));
+            public DynValue move() => Three(Raw().move);
+            public DynValue turn() => Three(Raw().turn);
+            public string mode { get { var craft = SpaceshipOf(c.Ship); return linked && craft != null && craft.Drive != null ? ModeName(craft.Drive.Mode) : ""; } }
+        }
+
+        // A Flight Yoke may link to a Lua Computer (the game only lets it link to vehicle computers, turrets,
+        // cameras, hotkeys and other yokes). Only this way round: the computer never drives the yoke.
+        [HarmonyPatch(typeof(CommandYoke), nameof(CommandYoke.CanLinkToCommand))]
+        static class YokeLinksToComputer
+        {
+            static void Postfix(ICommand target, ref bool __result)
+            {
+                if (target is LuaComputer) __result = true;
+            }
+        }
 
         internal static Spaceship SpaceshipOf(ParentEntity ship)
         {
@@ -103,7 +216,7 @@ namespace EvoCore
                 set
                 {
                     var wanted = (value ?? "").Trim().ToLowerInvariant();
-                    input.Mode = wanted == "boost" || wanted == "standard" ? wanted : null;
+                    input.Mode = wanted == "boost" || wanted == "standard" || wanted == "cruise" ? wanted : null;
                     Hold();
                 }
             }
@@ -136,6 +249,8 @@ namespace EvoCore
                     var craft = craftOf(__instance);
                     if (craft == null || craft.entity == null) return;
                     spaceships[craft.entity] = craft;
+                    // What the pilot asks for, kept for the helm before anything is added to it.
+                    pilotRaw[craft.entity] = craft.IsControlledByLocalPlayer ? (input.translation, input.orient, Time.frameCount) : (Vector3.zero, Vector3.zero, Time.frameCount);
                     if (!craft.IsControlledByLocalPlayer || (craft.autoPilot != null && craft.autoPilot.autopilotEngaged)) return;
                     if (!pilotInputs.TryGetValue(craft.entity, out var list) || list.Count == 0) return;
                     Vector3 move = Vector3.zero, turn = Vector3.zero;
@@ -153,6 +268,10 @@ namespace EvoCore
                     if ((wanted == "boost" && current == SpaceshipDrive.DriveMode.standard) ||
                         (wanted == "standard" && current == SpaceshipDrive.DriveMode.boost))
                         input.boostKeyDown = true;
+                    // Light cruise is a key the game reads while it is held: hold it until the drive is where it's wanted.
+                    if ((wanted == "cruise" && (current == SpaceshipDrive.DriveMode.standard || current == SpaceshipDrive.DriveMode.boost)) ||
+                        (wanted == "standard" && current == SpaceshipDrive.DriveMode.lightcruise))
+                        input.lightCruiseKey = true;
                 }
                 catch (Exception e) { Core.Log.Error("Lua pilot input failed: " + e); }
             }

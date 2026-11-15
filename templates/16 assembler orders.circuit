@@ -1,0 +1,16 @@
+# An assembler run from a computer. Link an assembler into this computer and link the computer to a display.
+# The button on the screen sends one order of the build part's item each time it is pressed, and the controller
+# shows what the assembler is doing. Pick the item in the build part's settings.
+rate 0.1
+node 1 device link=1 at=0,0
+node 2 controller title=ASSEMBLER power="leave alone" h=150 at=64,0
+node 3 button label=BUILD mode=pulse x=10 y=170 w=220 h=40 at=64,128
+node 4 build order at=256,0
+node 5 device out at=0,0
+node 6 output index=1 at=0,128
+wire 1.bundle 2.bundle
+wire 2.out 4.bundle
+wire 3.on 4.go
+wire 4.out 5.bundle
+wire 2.video 6.link1
+wire 3.video 6.link1

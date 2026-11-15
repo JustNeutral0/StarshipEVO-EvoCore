@@ -2,7 +2,8 @@
 -- Four levels in one number, each rounded to `steps` steps between lo and hi. unpack with the same settings gets them
 -- back. With steps 1000 each value keeps three decimals of its range.
 return {
-  help = "packs four values into one number to send down one wire or channel; unpack gets them back",
+  title = "encode values",
+  help = "saves pins: packs four values into one number, each kept in steps, so one wire or link carries all of them; decode values gets them back",
   category = "Encode",
   ins = { "a", "b", "c", "d" },
   outs = { "out" },
